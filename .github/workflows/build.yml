@@ -1,0 +1,35 @@
+name: La Batterie - macOS ARM64 & Windows x64
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            artifact: La-Batterie-v0.1.0-macOS-ARM64
+            args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
+          - os: windows-2022
+            artifact: La-Batterie-v0.1.0-Windows-x64
+            args: "-A x64"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release
+      - name: Compile
+        run: cmake --build build --config Release --parallel 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            build/LaBatterie_artefacts/Release/AU/
+            build/LaBatterie_artefacts/Release/VST3/
+            build/LaBatterie_artefacts/Release/Standalone/
+          if-no-files-found: error

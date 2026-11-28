@@ -1,0 +1,10 @@
+/build*/
+/.DS_Store
+*.wav
+*.aiff
+*.flac
+*.laexp
+*.p12
+*.pem
+*.key
+.env
