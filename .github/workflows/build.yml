@@ -13,10 +13,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.1.0-macOS-ARM64
+            artifact: La-Batterie-v0.2.0-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.1.0-Windows-x64
+            artifact: La-Batterie-v0.2.0-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     steps:
