@@ -173,7 +173,8 @@ public:
             if(selected!=i||proc.pending[i].exchange(0)!=(int)velocity.getValue()){ok=false;report+="Hit routing error "+juce::String(i+1)+"\n";}
             for(int j=0;j<i;++j)if(hits[i].getBounds().intersects(hits[j].getBounds())){ok=false;report+="Hit control overlap "+juce::String(i+1)+" / "+juce::String(j+1)+"\n";}
         }
-        }\n        report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
+        }
+        report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
         for(int i=0;i<16;++i){if(hit[i].x<=0||hit[i].x>=1||hit[i].y<=0||hit[i].y>=1){ok=false;report+="Invalid hit position\n";}for(int j=0;j<i;++j)if(hit[i].getDistanceFrom(hit[j])<.025f){ok=false;report+="Overlapping hit centers\n";}}
         report+=art.isValid()?"Artwork loaded\n":"Artwork missing: image review incomplete\n";
         report+=art.isValid()?"CERTIFICATION PENDING: manual comparison and physical screen test required\n":"CERTIFICATION BLOCKED: no embedded or installed Metal artwork\n";
