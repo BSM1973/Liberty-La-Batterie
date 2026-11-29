@@ -103,3 +103,13 @@ private:
 #include "ObsidianEditor.h"
 juce::AudioProcessorEditor* Processor::createEditor(){return new Editor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();}
+
+#ifdef LB_VISUAL_AUDIT
+int main(int argc,char** argv){
+    juce::ScopedJuceInitialiser_GUI init;
+    auto out=argc>1?juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1])):juce::File::getCurrentWorkingDirectory().getChildFile("visual-audit");
+    Processor processor;
+    Editor editor(processor);
+    return editor.audit(out)?0:1;
+}
+#endif

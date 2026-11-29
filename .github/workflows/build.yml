@@ -13,16 +13,16 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.2.0-macOS-ARM64
+            artifact: La-Batterie-v0.2.1-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.2.0-Windows-x64
+            artifact: La-Batterie-v0.2.1-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release -DLB_BUILD_VISUAL_AUDIT=ON
       - name: Compile
         run: cmake --build build --config Release --parallel 2
       - uses: actions/upload-artifact@v4
@@ -33,3 +33,17 @@ jobs:
             build/LaBatterie_artefacts/Release/VST3/
             build/LaBatterie_artefacts/Release/Standalone/
           if-no-files-found: error
+
+      - name: Native visual audit (macOS)
+        if: runner.os == 'macOS'
+        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit visual-audit
+      - name: Native visual audit (Windows)
+        if: runner.os == 'Windows'
+        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit.exe visual-audit
+      - name: Upload visual audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-visual-audit
+          path: visual-audit/
+          if-no-files-found: warn
