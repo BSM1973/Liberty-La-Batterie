@@ -46,7 +46,7 @@ public:
         master=state.getRawParameterValue("master");
         for(int i=0;i<slots;++i){
             gain[i]=state.getRawParameterValue(id("gain",i)); pan[i]=state.getRawParameterValue(id("pan",i)); mute[i]=state.getRawParameterValue(id("mute",i)); solo[i]=state.getRawParameterValue(id("solo",i));
-            pending[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));
+            pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));
         }
         loadSource(dir,false,false);
         if(dir==developmentDirectory()){
@@ -430,6 +430,7 @@ static bool auditAudio(const juce::File& out){
         }
         p.setMidiNote(0,90);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,90,(juce::uint8)127),0);p.processBlock(audio,midi);check(p.lastHit.load()==0&&audio.getSample(0,0)>.24f,"custom MIDI mapping");
         juce::MemoryBlock saved;p.getStateInformation(saved);Processor restored(kit);restored.setStateInformation(saved.getData(),(int)saved.getSize());check(restored.midiNote(0)==90,"MIDI mapping state recall");
+        check(kit.deleteRecursively(),"isolated 16-slot fixtures removed before folder regression");
         auto sfz=root.getChildFile("fixture.sfz");
         sfz.replaceWithText("<global> loop_mode=one_shot\n<group> key=36 lovel=20 hivel=79 seq_length=2\n<region> sample=36_v001_rr01.wav seq_position=1\n<region> sample=36_v001_rr03.wav seq_position=2\n<group> key=36 lovel=80 hivel=127\n<region> sample=36_v080_rr01.wav\n");
         check(p.requestImport(sfz,false),"async SFZ import accepted");
