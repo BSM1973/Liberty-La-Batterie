@@ -22,15 +22,15 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.4-macOS-ARM64
+            artifact: La-Batterie-v0.3.5-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.4-Windows-x64
+            artifact: La-Batterie-v0.3.5-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
-      LB_EXTENDED_AUDIT: ${{ inputs.extended_audio_audit == true && '1' || '0' }}
+      LB_EXTENDED_AUDIT: '0'
     steps:
       - uses: actions/checkout@v4
       - name: Check artwork status
@@ -64,4 +64,22 @@ jobs:
         with:
           name: ${{ matrix.artifact }}-visual-audit
           path: visual-audit/
+          if-no-files-found: warn
+
+      - name: 60-minute streaming certification (macOS)
+        if: runner.os == 'macOS' && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
+        env:
+          LB_EXTENDED_AUDIT: '1'
+        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit extended-audit
+      - name: 60-minute streaming certification (Windows)
+        if: runner.os == 'Windows' && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
+        env:
+          LB_EXTENDED_AUDIT: '1'
+        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit.exe extended-audit
+      - name: Upload streaming certification reports
+        if: always() && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-stream-certification
+          path: extended-audit/
           if-no-files-found: warn
