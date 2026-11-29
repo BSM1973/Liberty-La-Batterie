@@ -1,5 +1,5 @@
 # LA BATTERIE — Liberty Music Software
-v0.3.5.1 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
+v0.3.5.2 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
 
 Native JUCE/C++ instrument: AU and VST3 on macOS ARM64; VST3 on Windows x64; standalone on both. The nine UI reference layouts are the target, not yet reproduced at final fidelity. The approved flame artwork can be embedded at build time as Assets/metal-factory.jpg; the Player also supports a bundled resource Contents/Resources/metal-factory.jpg (AU, VST3 and macOS app), or La Batterie Resources/metal-factory.jpg beside the Windows standalone executable. The legacy local path remains a development fallback. The native visual audit is a separate CI-only executable.
 
