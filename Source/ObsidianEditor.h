@@ -113,6 +113,8 @@ public:
         button(bankButton,"",[this]{bank=1-bank;refresh();});
         button(previous,"",[this]{strip=0;refresh();});button(next,"",[this]{strip=1;refresh();});
         button(loadArt,"",[this]{chooseArtwork();});
+        button(importZip,"",[this]{chooseSamples(true);});importZip.setComponentID("importZip");
+        button(importFolder,"",[this]{chooseSamples(false);});importFolder.setComponentID("importFolder");
         button(settings,"FR / EN",[this]{language.setVisible(!language.isVisible());language.toFront(false);});settings.setComponentID("settings");
         language.addItem(u("Français"),1);language.addItem("English",2);language.setSelectedId(english?2:1,juce::dontSendNotification);
         language.onChange=[this]{english=language.getSelectedId()==2;proc.state.state.setProperty("uiEnglish",english,nullptr);language.setVisible(false);refresh();};
@@ -276,7 +278,7 @@ private:
     std::array<juce::TextButton,9> nav;std::array<juce::TextButton,16> pads,hits,mutes,solos;
     std::array<juce::Slider,16> faders,pans;std::array<std::unique_ptr<SA>,16> ga,pa;std::array<std::unique_ptr<BA>,16> ma,sa;
     juce::Slider master,bus,velocity;std::array<juce::Slider,8> demo;std::unique_ptr<SA> masterAttach,busAttach;
-    juce::TextButton explore,markers,library,openEdit,audition,bankButton,previous,next,loadArt,settings,addSection,removeSection,leftSection,rightSection;
+    juce::TextButton explore,markers,library,openEdit,audition,bankButton,previous,next,loadArt,importZip,importFolder,settings,addSection,removeSection,leftSection,rightSection;
     juce::ComboBox language;std::array<juce::TextButton,4> grooves,fx;std::array<juce::TextButton,80> steps;std::array<juce::TextButton,12> sections;
     std::array<std::array<bool,80>,4> pattern{};std::vector<int> song;
     const std::array<juce::String,4> grooveNames{"Iron Relay","Foundry Pulse","Fracture Grid","Terminal Fill"};
@@ -293,6 +295,16 @@ private:
         return parent.getChildFile("La Batterie Resources").getChildFile("metal-factory.jpg");
     }
     juce::File artFile()const{return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("Artwork").getChildFile("metal-factory.jpg");}
+    juce::String importResult;
+    void chooseSamples(bool archive){
+        chooser=std::make_unique<juce::FileChooser>(archive?tr("Importer une archive ZIP","Import ZIP archive"):tr("Importer un dossier de samples","Import sample folder"),juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),archive?"*.zip":"*");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode|(archive?juce::FileBrowserComponent::canSelectFiles:juce::FileBrowserComponent::canSelectDirectories),[safe=juce::Component::SafePointer<Editor>(this)](const juce::FileChooser& fc){
+            if(safe==nullptr||fc.getResult()==juce::File{})return;
+            int count=safe->proc.importSource(fc.getResult());
+            safe->importResult=count>0?juce::String(count)+safe->tr(" / 16 instruments chargés"," / 16 instruments loaded"):safe->tr("Aucun sample reconnu - kit conservé","No sample matched - kit retained");
+            safe->refresh();
+        });
+    }
     void chooseArtwork(){
         chooser=std::make_unique<juce::FileChooser>(tr("Sélectionner le visuel Metal","Select Metal artwork"),juce::File(),"*.jpg;*.jpeg;*.png");
         chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<Editor>(this)](const juce::FileChooser& fc){
@@ -325,10 +337,10 @@ private:
     void paintHome(juce::Graphics& g){artView(g,40,225,1138,654);if(art.isValid()){g.setGradientFill(juce::ColourGradient(juce::Colour(0xe8181010),40,0,juce::Colours::transparentBlack,570,0,false));g.fillRect(42,227,700,650);}
         text(g,"LIBERTY MUSIC SOFTWARE / 01",88,325,350,23,12,copper,true);text(g,"METAL",88,355,380,65,65,ink,true);text(g,"FACTORY",88,416,400,70,65,ink,true);
         text(g,"METAL",88,815,105,23,17,copper,true);text(g,tr("GENRE","GENRE"),88,840,105,18,11,muted,true);line(g,158,815,158,850);text(g,"16",182,815,150,23,17,copper,true);text(g,tr("EMPLACEMENTS VISUELS","VISUAL SLOTS"),182,840,150,18,11,muted,true);line(g,328,815,328,850);text(g,"0",354,815,170,23,17,copper,true);text(g,tr("PACKS INSTALLÉS","INSTALLED PACKS"),354,840,170,18,11,muted,true);
-        text(g,tr("Collection de référence du Player","The Player reference collection"),88,488,430,24,17);text(g,tr("Échantillons définitifs à fournir","Final samples to be supplied"),88,515,430,24,16,muted);
+        text(g,tr("Collection de référence du Player","The Player reference collection"),88,488,430,24,17);text(g,juce::String(proc.loaded())+tr(" / 16 instruments chargés"," / 16 instruments loaded"),88,515,430,24,16,muted);
         box(g,1195,225,417,108);text(g,tr("Extensions","Expansions"),1218,238,365,35,22);text(g,tr("Aucun pack commercial installé","No commercial pack installed"),1218,281,365,24,15,muted);
         box(g,1195,345,417,534);text(g,page==8?tr("Mes configurations","My configurations"):tr("Favoris et dernière ouverture","Favorites and recent"),1218,357,365,35,18);line(g,1195,398,1612,398);
-        text(g,tr("Aucune extension commerciale installée","No commercial expansion installed"),1218,418,365,30,15,muted);
+        text(g,tr("Aucune extension commerciale installée","No commercial expansion installed"),1218,418,365,30,15,muted);text(g,importResult.isNotEmpty()?importResult:tr("Importer vos propres échantillons","Import your own samples"),1218,620,365,32,14,copper);text(g,juce::String((int)proc.sampleCount())+tr(" échantillons chargés"," samples loaded"),1218,657,365,28,14,muted);
     }
     void paintKit(juce::Graphics& g){artView(g,40,225,1138,539);text(g,"METAL FACTORY",65,245,300,34,25,ink,true);text(g,tr("16 ÉLÉMENTS","16 ELEMENTS"),65,721,240,27,12,copper,true);
         if(!art.isValid())text(g,tr("VISUEL ABSENT — REPÈRES NON CERTIFIÉS","ARTWORK MISSING — MARKERS NOT CERTIFIED"),290,725,850,24,13,copper,true,juce::Justification::centredRight);
@@ -390,7 +402,7 @@ private:
         for(int i=0;i<9;++i){setButton(nav[i],u(english?enTabs[i]:tabs[i]),i==page);show(nav[i],40+navOffset(i),83,navWidth(i),48);}
         show(master,1445,14,53,54);show(settings,1568,18,53,45);settings.setTooltip(tr("Langue : français / anglais","Language: French / English"));language.setBounds(r(1400,66,180,35));
         for(int i=0;i<slots;++i){setButton(pads[i],display(i)+"  /  "+juce::String(notes[i]),i==selected);setButton(hits[i],juce::String(i+1).paddedLeft('0',2),i==selected);hits[i].setTooltip(display(i));}
-        if(page==0||page==8){setButton(explore,tr("Explorer le kit","Explore kit"),true);show(explore,88,552,168,37);if(!art.isValid()){setButton(loadArt,tr("Installer le visuel Metal","Install Metal artwork"));show(loadArt,1218,468,365,38);}}
+        if(page==0||page==8){setButton(explore,tr("Explorer le kit","Explore kit"),true);show(explore,88,552,168,37);if(!art.isValid()){setButton(loadArt,tr("Installer le visuel Metal","Install Metal artwork"));show(loadArt,1218,468,365,38);}setButton(importZip,tr("Importer un ZIP","Import ZIP"),true);show(importZip,1218,518,365,40);setButton(importFolder,tr("Importer un dossier","Import folder"));show(importFolder,1218,568,365,40);}
         if(page==1){setButton(markers,tr("Repères","Markers"),showMarkers);show(markers,1388,164,88,33);setButton(library,tr("Bibliothèque","Library"));show(library,1484,164,128,33);
             for(int i=0;i<16;++i){auto q=hit[i];hits[i].getProperties().set("markers",showMarkers);show(hits[i],40+q.x*1138-21,225+q.y*539-18,42,36);if(i/8==strip)show(pads[i],51+(i%8)*194,810,185,60);}
             setButton(previous,"<");show(previous,1540,782,26,22);setButton(next,">");show(next,1570,782,26,22);
