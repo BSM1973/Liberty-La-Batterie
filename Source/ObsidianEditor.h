@@ -143,7 +143,15 @@ public:
         #if defined(LB_EMBEDDED_ART)
         art=juce::ImageFileFormat::loadFrom(BinaryData::metalfactory_jpg,BinaryData::metalfactory_jpgSize);
         #endif
-        if(!art.isValid())art=juce::ImageFileFormat::loadFrom(artFile());
+        if(art.isValid())artSource="embedded";
+        if(!art.isValid()){
+            art=juce::ImageFileFormat::loadFrom(bundledArtworkFile(juce::File::getSpecialLocation(juce::File::currentExecutableFile)));
+            if(art.isValid())artSource="bundle resource";
+        }
+        if(!art.isValid()){
+            art=juce::ImageFileFormat::loadFrom(artFile());
+            if(art.isValid())artSource="legacy user resource";
+        }
         setResizable(true,true);setResizeLimits(1040,583,2200,1233);getConstrainer()->setFixedAspectRatio(double(W)/H);
         setSize(1324,742);refresh();startTimerHz(20);
     }
@@ -205,8 +213,25 @@ public:
         }
         report+="Resize grip visibility and hit target checked for 36 snapshots; constrained resize checked at three sizes (offscreen, not host drag).\n";
         for(int i=0;i<16;++i){if(hit[i].x<=0||hit[i].x>=1||hit[i].y<=0||hit[i].y>=1){ok=false;report+="Invalid hit position\n";}for(int j=0;j<i;++j)if(hit[i].getDistanceFrom(hit[j])<.025f){ok=false;report+="Overlapping hit centers\n";}}
+        // Test resource lookup using a disposable bundle layout and a tiny image.
+        // This fixture is not the Metal artwork and is never distributed.
+        auto testRoot=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("lb-resource-audit","",false);
+        for(const char* relative:{"La Batterie.component/Contents/MacOS/La Batterie","La Batterie.vst3/Contents/x86_64-win/La Batterie.vst3","La Batterie.exe"}){
+            auto module=testRoot.getChildFile(relative);
+            auto resource=bundledArtworkFile(module);
+            if(resource.getParentDirectory().createDirectory().failed()){ok=false;report+="Resource fixture directory error\n";continue;}
+            juce::Image fixture(juce::Image::RGB,16,8,true);
+            fixture.clear(fixture.getBounds(),juce::Colour(0xffce926e));
+            {juce::FileOutputStream stream(resource);juce::JPEGImageFormat jpeg;
+             if(!stream.openedOk()||!jpeg.writeImageToStream(fixture,stream)){ok=false;report+="Resource fixture write error\n";continue;}}
+            auto loaded=juce::ImageFileFormat::loadFrom(bundledArtworkFile(module));
+            if(!loaded.isValid()||loaded.getWidth()!=16||loaded.getHeight()!=8){ok=false;report+="Resource fixture load error\n";}
+        }
+        testRoot.deleteRecursively();
+        report+="Bundle resource path and image decoding checked for AU, VST3, standalone fixtures (not host loading)\n";
+        report+="Artwork source: "+artSource+"\n";
         report+=art.isValid()?"Artwork loaded\n":"Artwork missing: image review incomplete\n";
-        report+=art.isValid()?"CERTIFICATION PENDING: manual comparison and physical screen test required\n":"CERTIFICATION BLOCKED: no embedded or installed Metal artwork\n";
+        report+=art.isValid()?"CERTIFICATION PENDING: manual comparison and physical screen test required\n":"CERTIFICATION BLOCKED: no embedded, bundled or installed Metal artwork\n";
         #if defined(LB_EMBEDDED_ART)
         report+="Artwork compiled into binary\n";
         #else
@@ -258,12 +283,21 @@ private:
     const std::array<int,4> bars{8,4,4,1};
     juce::String tr(const char* fr,const char* en)const{return u(english?en:fr);}
     juce::String display(int i)const{return u(english?enNames[i]:names[i]);}
+    juce::String artSource="missing";
+    // currentExecutableFile refers to the JUCE module, not the DAW executable.
+    static juce::File bundledArtworkFile(const juce::File& executable){
+        const auto parent=executable.getParentDirectory();
+        const auto contents=parent.getParentDirectory();
+        if(contents.getFileName().equalsIgnoreCase("Contents"))
+            return contents.getChildFile("Resources").getChildFile("metal-factory.jpg");
+        return parent.getChildFile("La Batterie Resources").getChildFile("metal-factory.jpg");
+    }
     juce::File artFile()const{return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("Artwork").getChildFile("metal-factory.jpg");}
     void chooseArtwork(){
         chooser=std::make_unique<juce::FileChooser>(tr("Sélectionner le visuel Metal","Select Metal artwork"),juce::File(),"*.jpg;*.jpeg;*.png");
         chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<Editor>(this)](const juce::FileChooser& fc){
             if(safe==nullptr)return;auto file=fc.getResult();auto img=juce::ImageFileFormat::loadFrom(file);if(!img.isValid())return;
-            auto target=safe->artFile();target.getParentDirectory().createDirectory();juce::JPEGImageFormat jpg;std::unique_ptr<juce::FileOutputStream> out(target.createOutputStream());if(out&&out->openedOk()){out->setPosition(0);out->truncate();jpg.setQuality(.95f);jpg.writeImageToStream(img,*out);}safe->art=img;safe->refresh();
+            auto target=safe->artFile();target.getParentDirectory().createDirectory();juce::JPEGImageFormat jpg;std::unique_ptr<juce::FileOutputStream> out(target.createOutputStream());if(out&&out->openedOk()){out->setPosition(0);out->truncate();jpg.setQuality(.95f);jpg.writeImageToStream(img,*out);}safe->art=img;safe->artSource="legacy user resource";safe->refresh();
         });
     }
     void strike(int i){proc.audition(i,(int)velocity.getValue());lastFlash=i;flashTicks=5;repaint();}
@@ -356,7 +390,7 @@ private:
         for(int i=0;i<9;++i){setButton(nav[i],u(english?enTabs[i]:tabs[i]),i==page);show(nav[i],40+navOffset(i),83,navWidth(i),48);}
         show(master,1445,14,53,54);show(settings,1568,18,53,45);settings.setTooltip(tr("Langue : français / anglais","Language: French / English"));language.setBounds(r(1400,66,180,35));
         for(int i=0;i<slots;++i){setButton(pads[i],display(i)+"  /  "+juce::String(notes[i]),i==selected);setButton(hits[i],juce::String(i+1).paddedLeft('0',2),i==selected);hits[i].setTooltip(display(i));}
-        if(page==0||page==8){setButton(explore,tr("Explorer le kit","Explore kit"),true);show(explore,88,552,168,37);setButton(loadArt,tr("Installer le visuel Metal","Install Metal artwork"));show(loadArt,1218,468,365,38);}
+        if(page==0||page==8){setButton(explore,tr("Explorer le kit","Explore kit"),true);show(explore,88,552,168,37);if(!art.isValid()){setButton(loadArt,tr("Installer le visuel Metal","Install Metal artwork"));show(loadArt,1218,468,365,38);}}
         if(page==1){setButton(markers,tr("Repères","Markers"),showMarkers);show(markers,1388,164,88,33);setButton(library,tr("Bibliothèque","Library"));show(library,1484,164,128,33);
             for(int i=0;i<16;++i){auto q=hit[i];hits[i].getProperties().set("markers",showMarkers);show(hits[i],40+q.x*1138-21,225+q.y*539-18,42,36);if(i/8==strip)show(pads[i],51+(i%8)*194,810,185,60);}
             setButton(previous,"<");show(previous,1540,782,26,22);setButton(next,">");show(next,1570,782,26,22);
