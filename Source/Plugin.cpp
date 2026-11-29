@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <iostream>
 #include <functional>
+#include <thread>
+#include <map>
 
 namespace {
 constexpr int slots=16;
@@ -30,11 +32,12 @@ public:
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("pan",i),1},u(names[i])+" Pan",juce::NormalisableRange<float>{-1,1,0.01f},0));
             p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id("mute",i),1},u(names[i])+" Mute",false));
             p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id("solo",i),1},u(names[i])+" Solo",false));
+            p.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID{id("note",i),1},u(names[i])+" MIDI Note",0,127,notes[i]));
         }
         return p;
     }
     struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1;};
-    struct Layer{int minimumVelocity=1; std::vector<Sample> takes; size_t next=0;};
+    struct Layer{int maximumVelocity=127;int minimumVelocity=1; std::vector<Sample> takes; size_t next=0;};
     struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;};
     static juce::File developmentDirectory(){
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
@@ -43,25 +46,57 @@ public:
         master=state.getRawParameterValue("master");
         for(int i=0;i<slots;++i){
             gain[i]=state.getRawParameterValue(id("gain",i)); pan[i]=state.getRawParameterValue(id("pan",i)); mute[i]=state.getRawParameterValue(id("mute",i)); solo[i]=state.getRawParameterValue(id("solo",i));
-            pending[i].store(0);
+            pending[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));
         }
         loadSource(dir,false,false);
         if(dir==developmentDirectory()){
             const auto path=sourcePreference().loadFileAsString().trim();
-            if(path.isNotEmpty()&&juce::File::isAbsolutePath(path))loadSource(juce::File(path),true,false);
+            if(path.isNotEmpty()&&juce::File::isAbsolutePath(path))requestImport(juce::File(path),false);
         }
     }
+    ~Processor()override{if(importWorker.joinable())importWorker.join();}
+    int midiNote(int slot)const noexcept{return (int)noteMap[slot]->load();}
+    void setMidiNote(int slot,int note){if(slot>=0&&slot<slots)if(auto* p=state.getParameter(id("note",slot)))p->setValueNotifyingHost(p->convertTo0to1((float)juce::jlimit(0,127,note)));}
+    // -2 idle, -1 decoding, 0 failed, 1..16 loaded. Worker owns its file input.
+    std::atomic<int> importStatus{-2};
+    bool requestImport(const juce::File& source,bool remember=true){
+        if(importStatus.load()==-1)return false;
+        if(importWorker.joinable())importWorker.join();
+        importStatus.store(-1);
+        try{importWorker=std::thread([this,source,remember]{int n=0;try{n=loadSource(source,true,remember);}catch(...){n=0;}importStatus.store(n);});}
+        catch(...){importStatus.store(0);return false;}
+        return true;
+    }
+    struct LayerInfo{int min=0,max=0,takes=0;};
+    int layerCount(int slot)const{const juce::ScopedLock lock(getCallbackLock());return (int)bank[slot].size();}
+    LayerInfo layerInfo(int slot,int index)const{
+        const juce::ScopedLock lock(getCallbackLock());const auto& v=bank[slot];
+        if(index<0||index>=(int)v.size())return {};
+        const auto& l=v[(size_t)index];return {l.minimumVelocity,l.maximumVelocity,(int)l.takes.size()};
+    }
+    bool editLayerMin(int slot,int index,int value){
+        const juce::ScopedLock lock(getCallbackLock());auto& v=bank[slot];
+        if(strictVelocity||index<=0||index>=(int)v.size()||value<=v[(size_t)index-1].minimumVelocity||value>127||(index+1<(int)v.size()&&value>=v[(size_t)index+1].minimumVelocity))return false;
+        v[(size_t)index].minimumVelocity=value;return true;
+    }
+    bool rotateTakes(int slot,int index){
+        const juce::ScopedLock lock(getCallbackLock());auto& v=bank[slot];
+        if(index<0||index>=(int)v.size()||v[(size_t)index].takes.size()<2)return false;
+        for(auto& voice:voices)voice=Voice{}; // sample addresses must not move under active voices
+        auto& l=v[(size_t)index];std::rotate(l.takes.begin(),l.takes.begin()+1,l.takes.end());l.next=0;return true;
+    }
+    bool canEditLayers()const{const juce::ScopedLock lock(getCallbackLock());return !strictVelocity;}
     juce::AudioProcessorValueTreeState state;
     std::array<std::atomic<int>,slots> pending{};
     std::atomic<int> lastHit{-1};
     void audition(int i,int v){if(i>=0&&i<slots)pending[i].store(juce::jlimit(1,127,v));}
-    bool hasSamples(int i)const noexcept{return i>=0&&i<slots&&!bank[i].empty();}
+    bool hasSamples(int i)const noexcept{return i>=0&&i<slots&&slotCounts[i].load()>0;}
     int loaded()const{int n=0;for(int i=0;i<slots;++i)if(hasSamples(i))++n;return n;}
-    // Called from the editor/message thread only. Decode outside callback lock.
+    // Synchronous test/helper API; production editor uses requestImport.
     int importSource(const juce::File& source,bool remember=true){
         return loadSource(source,true,remember);
     }
-    size_t sampleCount()const noexcept {size_t n=0;for(const auto& instrument:bank)for(const auto& layer:instrument)n+=layer.takes.size();return n;}
+    size_t sampleCount()const noexcept {size_t n=0;for(const auto& count:slotCounts)n+=count.load();return n;}
     void prepareToPlay(double sr,int)override{
         rate=std::isfinite(sr)&&sr>0?sr:44100;
         for(auto& v:voices)v=Voice{};
@@ -77,6 +112,7 @@ public:
         int midiVelocity=juce::jlimit(1,127,juce::roundToInt(vel*127.f));
         auto* layer=&layers.front();
         for(auto& candidate:layers){if(candidate.minimumVelocity>midiVelocity)break;layer=&candidate;}
+        if(strictVelocity&&(midiVelocity<layer->minimumVelocity||midiVelocity>layer->maximumVelocity))return;
         const auto* sample=&layer->takes[layer->next];
         layer->next=(layer->next+1)%layer->takes.size();
         auto it=std::find_if(voices.begin(),voices.end(),[](auto& v){return v.slot<0;});
@@ -103,7 +139,7 @@ public:
         juce::ScopedNoDenormals guard; b.clear();
         for(int i=0;i<slots;++i){int v=pending[i].exchange(0);if(v)start(i,v/127.f);}
         int cursor=0;
-        for(auto event:midi){const auto m=event.getMessage(); if(!m.isNoteOn())continue; int t=juce::jlimit(cursor,b.getNumSamples(),event.samplePosition);render(b,cursor,t);cursor=t;for(int i=0;i<slots;++i)if(notes[i]==m.getNoteNumber())start(i,m.getFloatVelocity());}
+        for(auto event:midi){const auto m=event.getMessage(); if(!m.isNoteOn())continue; int t=juce::jlimit(cursor,b.getNumSamples(),event.samplePosition);render(b,cursor,t);cursor=t;for(int i=0;i<slots;++i)if(midiNote(i)==m.getNoteNumber())start(i,m.getFloatVelocity());}
         render(b,cursor,b.getNumSamples());b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
     }
     const juce::String getName()const override{return "La Batterie";}
@@ -115,6 +151,10 @@ public:
     void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n))if(x->hasTagName(state.state.getType()))state.replaceState(juce::ValueTree::fromXml(*x));}
 private:
     std::array<std::vector<Layer>,slots> bank;
+    std::array<std::atomic<int>,slots> slotCounts{};
+    std::array<std::atomic<float>*,slots> noteMap{};
+    std::thread importWorker;
+    bool strictVelocity=false;
     static constexpr std::uint64_t memoryLimit=512ull*1024ull*1024ull;
     std::uint64_t residentBytes=0;
     static juce::File sourcePreference(){return developmentDirectory().getParentDirectory().getChildFile("DevelopmentSource.txt");}
@@ -145,6 +185,7 @@ private:
         struct Entry{juce::String path;juce::File file;int zipIndex=-1;};
         std::vector<Entry> entries;
         std::unique_ptr<juce::ZipFile> zip;
+        const bool sfz=autoMap&&source.existsAsFile()&&source.hasFileExtension("sfz");
         auto audioPath=[](const juce::String& path){return path.endsWithIgnoreCase(".wav")||path.endsWithIgnoreCase(".aif")||path.endsWithIgnoreCase(".aiff");};
         if(source.isDirectory()){
             auto files=source.findChildFiles(juce::File::findFiles,autoMap,"*");
@@ -159,35 +200,99 @@ private:
                 if(path.startsWith("/")||path.contains(":")||("/"+path+"/").contains("/../")||path.startsWith("__MACOSX/")||path.contains("/._")||path.startsWith("._"))continue;
                 if(audioPath(path))entries.push_back({path,{},k});
             }
-        }else return 0;
+        }else if(!sfz)return 0;
         if(entries.size()>20000)return 0;
         std::sort(entries.begin(),entries.end(),[](const Entry& a,const Entry& b){return a.path.compare(b.path)<0;});
         decltype(bank) incoming;
         std::uint64_t bytesUsed=0;
-        auto load=[&](int slot,int minimum,int rr,const Entry& entry){
+        auto load=[&](int slot,int minimum,int rr,const Entry& entry,int maximum=127)->bool{
             auto& layers=incoming[slot];
             auto layer=std::find_if(layers.begin(),layers.end(),[&](const Layer& l){return l.minimumVelocity==minimum;});
-            if(layer!=layers.end()&&std::any_of(layer->takes.begin(),layer->takes.end(),[&](const Sample& s){return s.roundRobin==rr;}))return;
+            if(layer!=layers.end()&&std::any_of(layer->takes.begin(),layer->takes.end(),[&](const Sample& s){return s.roundRobin==rr;}))return false;
+            if(layer!=layers.end()&&layer->maximumVelocity!=maximum)return false;
             std::unique_ptr<juce::AudioFormatReader> reader;
             if(entry.zipIndex>=0){
                 std::unique_ptr<juce::InputStream> stream(zip->createStreamForEntry(entry.zipIndex));
-                if(stream==nullptr)return;
+                if(stream==nullptr)return false;
                 reader.reset(formats.createReaderFor(std::move(stream)));
             }else reader.reset(formats.createReaderFor(entry.file));
-            if(!reader||!std::isfinite(reader->sampleRate)||reader->sampleRate<8000||reader->sampleRate>192000||reader->numChannels<1||reader->numChannels>2||reader->lengthInSamples<=0||reader->lengthInSamples>reader->sampleRate*30.0)return;
+            if(!reader||!std::isfinite(reader->sampleRate)||reader->sampleRate<8000||reader->sampleRate>192000||reader->numChannels<1||reader->numChannels>2||reader->lengthInSamples<=0||reader->lengthInSamples>reader->sampleRate*30.0)return false;
             const auto bytes=std::uint64_t(reader->lengthInSamples)*reader->numChannels*sizeof(float);
-            if(bytes>memoryLimit-bytesUsed)return;
+            if(bytes>memoryLimit-bytesUsed)return false;
             Sample sample;sample.rate=reader->sampleRate;sample.roundRobin=rr;
             sample.data.setSize((int)reader->numChannels,(int)reader->lengthInSamples);
-            if(!reader->read(&sample.data,0,sample.data.getNumSamples(),0,true,true))return;
-            if(layer==layers.end()){layers.push_back(Layer{});layer=std::prev(layers.end());layer->minimumVelocity=minimum;}
-            layer->takes.push_back(std::move(sample));bytesUsed+=bytes;
+            if(!reader->read(&sample.data,0,sample.data.getNumSamples(),0,true,true))return false;
+            if(layer==layers.end()){layers.push_back(Layer{});layer=std::prev(layers.end());layer->minimumVelocity=minimum;layer->maximumVelocity=maximum;}
+            layer->takes.push_back(std::move(sample));bytesUsed+=bytes;return true;
         };
         auto basename=[](const juce::String& path){return path.fromLastOccurrenceOf("/",false,false);};
         const std::regex mapped(R"(^([0-9]{1,3})_v([0-9]{1,3})_rr([0-9]{1,2})\.(wav|aiff|aif)$)",std::regex::icase);
         const std::regex legacy(R"(^([0-9]{1,3})\.(wav|aiff|aif)$)",std::regex::icase);
         auto slotFor=[](int note){auto found=std::find(notes.begin(),notes.end(),note);return found==notes.end()?-1:(int)std::distance(notes.begin(),found);};
-        for(const auto& entry:entries){
+        std::map<std::pair<int,int>,int> sfzLengths;
+        if(sfz){
+            // Explicit drum SFZ subset. Reject unsupported playback opcodes instead of approximating.
+            if(source.getSize()>2*1024*1024)return 0;
+            auto raw=source.loadFileAsString().toStdString();
+            if(raw.find("#include")!=std::string::npos||raw.find("#define")!=std::string::npos)return 0;
+            raw=std::regex_replace(raw,std::regex(R"(//[^\r\n]*)")," ");
+            const std::regex token(R"(<([A-Za-z_]+)>|([A-Za-z_][A-Za-z_0-9]*)\s*=)");
+            using Ops=std::map<std::string,std::string>;
+            Ops global,group,region;std::string section,defaultPath;bool ok=true;
+            auto number=[](const Ops& ops,const char* key,int fallback){auto it=ops.find(key);if(it==ops.end())return fallback;if(!std::regex_match(it->second,std::regex("[0-9]{1,3}")))return -999;return std::stoi(it->second);};
+            auto emit=[&]{
+                if(section!="region")return;
+                auto ops=global;for(auto& kv:group)ops[kv.first]=kv.second;for(auto& kv:region)ops[kv.first]=kv.second;
+                for(auto& kv:ops)if(kv.first!="sample"&&kv.first!="key"&&kv.first!="lokey"&&kv.first!="hikey"&&kv.first!="lovel"&&kv.first!="hivel"&&kv.first!="seq_length"&&kv.first!="seq_position"&&kv.first!="loop_mode"&&kv.first!="pitch_keycenter"){ok=false;return;}
+                int key=number(ops,"key",-1),lo=number(ops,"lokey",key),hi=number(ops,"hikey",key);
+                int min=number(ops,"lovel",1),max=number(ops,"hivel",127),rr=number(ops,"seq_position",1),length=number(ops,"seq_length",1);
+                if(lo<0||hi!=lo||lo>127||min<1||max>127||min>max||rr<1||length<rr||length>32){ok=false;return;}
+                int slot=slotFor(lo);if(slot<0)return; // non-kit note explicitly excluded
+                if(number(ops,"pitch_keycenter",lo)!=lo){ok=false;return;}
+                auto loop=ops.find("loop_mode");if(loop!=ops.end()&&loop->second!="one_shot"&&loop->second!="no_loop"){ok=false;return;}
+                auto sample=ops.find("sample");if(sample==ops.end()){ok=false;return;}
+                auto path=juce::String::fromUTF8((defaultPath+sample->second).c_str()).replaceCharacter((juce::juce_wchar)92,'/');
+                if(path.startsWith("/")||path.contains(":")||("/"+path+"/").contains("/../")||!audioPath(path)){ok=false;return;}
+                auto file=source.getSiblingFile(path);
+                if(!file.isAChildOf(source.getParentDirectory())||!file.existsAsFile()){ok=false;return;}
+                if(!load(slot,min,rr,Entry{path,file,-1},max)){ok=false;return;}
+                // Length and position must agree for every take in a layer.
+                auto keyPair=std::make_pair(slot,min);
+                auto it=sfzLengths.find(keyPair);
+                if(it==sfzLengths.end())sfzLengths[keyPair]=length;else if(it->second!=length)ok=false;
+            };
+            std::vector<std::smatch> tokens;
+            for(std::sregex_iterator it(raw.begin(),raw.end(),token),end;it!=end;++it)tokens.push_back(*it);
+            for(size_t n=0;n<tokens.size()&&ok;++n){
+                const auto& t=tokens[n];size_t end=t.position()+t.length(),next=n+1<tokens.size()?(size_t)tokens[n+1].position():raw.size();
+                auto value=juce::String::fromUTF8(raw.substr(end,next-end).c_str()).trim().toStdString();
+                if(t[1].matched){
+                    emit();section=t[1].str();region.clear();
+                    if(section=="global"){global.clear();group.clear();}
+                    else if(section=="group")group.clear();
+                    else if(section!="region"&&section!="control"){ok=false;break;}
+                    if(!value.empty()){ok=false;break;}
+                }else{
+                    auto key=t[2].str();if(value.empty()){ok=false;break;}
+                    if(section=="control"){if(key=="default_path"){defaultPath=value;if(defaultPath.back()!='/'&&defaultPath.back()!=92)defaultPath+="/";}else ok=false;}
+                    else if(section=="global")global[key]=value;
+                    else if(section=="group")group[key]=value;
+                    else if(section=="region")region[key]=value;
+                    else ok=false;
+                }
+            }
+            if(ok)emit();
+            for(int slot=0;slot<slots;++slot){
+                auto& layers=incoming[slot];std::sort(layers.begin(),layers.end(),[](const Layer& x,const Layer& y){return x.minimumVelocity<y.minimumVelocity;});
+                for(size_t k=0;k<layers.size();++k){
+                    const auto& l=layers[k];if(k&&layers[k-1].maximumVelocity>=l.minimumVelocity)ok=false;
+                    auto it=sfzLengths.find({slot,l.minimumVelocity});
+                    if(it==sfzLengths.end()||(int)l.takes.size()!=it->second)ok=false;
+                }
+            }
+            if(!ok)return 0;
+        }
+        if(!sfz)for(const auto& entry:entries){
             auto filename=basename(entry.path).toStdString();std::smatch match;
             if(!std::regex_match(filename,match,mapped))continue;
             int slot=slotFor(std::stoi(match[1].str())),minimum=std::stoi(match[2].str()),rr=std::stoi(match[3].str());
@@ -199,7 +304,7 @@ private:
             int slot=slotFor(std::stoi(match[1].str()));
             if(slot>=0&&incoming[slot].empty())load(slot,1,1,entry);
         }
-        if(autoMap)for(const auto& entry:entries){
+        if(autoMap&&!sfz)for(const auto& entry:entries){
             auto base=basename(entry.path);
             if(base.startsWith("."))continue;
             auto filename=base.toStdString();
@@ -225,7 +330,8 @@ private:
             for(auto& voice:voices)voice=Voice{};
             for(auto& p:pending)p.store(0);
             lastHit.store(-1);nextVoice=0;
-            bank.swap(incoming);residentBytes=bytesUsed;
+            bank.swap(incoming);residentBytes=bytesUsed;strictVelocity=sfz;
+            for(int i=0;i<slots;++i){int n=0;for(const auto& l:bank[i])n+=(int)l.takes.size();slotCounts[i].store(n);}
         }
         if(remember){auto pref=sourcePreference();if(pref.getParentDirectory().createDirectory().wasOk())pref.replaceWithText(source.getFullPathName());}
         return count;
@@ -312,6 +418,34 @@ static bool auditAudio(const juce::File& out){
         check(std::abs(audio.getSample(0,0)-.3f)<.0001f,"imported ZIP produces audio");
         check(p.importSource(root.getChildFile("missing"),false)==0&&p.loaded()==2,"failed import preserves previous bank");
         check(p.importSource(root,false)==2&&p.sampleCount()==5,"folder import preserves explicit velocity and RR");
+    }
+    {
+        const auto kit=root.getChildFile("all16");kit.createDirectory();
+        bool all=true;for(int note:notes)all= root.getChildFile("38.wav").copyFileTo(kit.getChildFile(juce::String(note)+".wav"))&&all;
+        Processor p(kit);p.prepareToPlay(48000,64);check(all&&p.loaded()==16,"all 16 fixture instruments loaded");
+        for(int i=0;i<slots;++i){
+            juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1,(juce::uint8)notes[i],(juce::uint8)127),7);p.processBlock(audio,midi);
+            check(p.lastHit.load()==i&&audio.getSample(0,7)>.24f&&audio.getSample(0,6)==0.f,"slot "+juce::String(i+1)+" MIDI and PCM output");
+        }
+        p.setMidiNote(0,90);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,90,(juce::uint8)127),0);p.processBlock(audio,midi);check(p.lastHit.load()==0&&audio.getSample(0,0)>.24f,"custom MIDI mapping");
+        juce::MemoryBlock saved;p.getStateInformation(saved);Processor restored(kit);restored.setStateInformation(saved.getData(),(int)saved.getSize());check(restored.midiNote(0)==90,"MIDI mapping state recall");
+        auto sfz=root.getChildFile("fixture.sfz");
+        sfz.replaceWithText("<global> loop_mode=one_shot\n<group> key=36 lovel=20 hivel=79 seq_length=2\n<region> sample=36_v001_rr01.wav seq_position=1\n<region> sample=36_v001_rr03.wav seq_position=2\n<group> key=36 lovel=80 hivel=127\n<region> sample=36_v080_rr01.wav\n");
+        check(p.requestImport(sfz,false),"async SFZ import accepted");
+        for(int n=0;n<500&&p.importStatus.load()==-1;++n)juce::Thread::sleep(10);
+        check(p.importStatus.load()==1&&p.sampleCount()==3,"SFZ layers and RR decoded");
+        if(p.importStatus.load()==1){
+            auto hit=[&](int vel){juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,90,(juce::uint8)vel),0);p.processBlock(audio,m);return audio.getSample(0,0);};
+            check(hit(10)==0.f,"SFZ unmapped velocity remains silent");
+            check(std::abs(hit(60)-.1f*60/127)<.0001f,"SFZ first round robin");
+            check(std::abs(hit(60)-.2f*60/127)<.0001f,"SFZ second round robin");
+            check(p.rotateTakes(0,0)&&std::abs(hit(60)-.2f*60/127)<.0001f,"round robin order edit");
+            check(!p.editLayerMin(0,1,70),"SFZ range edit protected");
+            check(p.importSource(root,false)==2&&p.editLayerMin(0,1,70)&&p.layerInfo(0,1).min==70,"native velocity threshold edit");
+            auto bad=root.getChildFile("unsupported.sfz");bad.replaceWithText("<region> key=36 sample=36.wav volume=-6");
+            check(p.importSource(bad,false)==0&&p.loaded()==2,"unsupported SFZ preserves previous kit");
+        }
     }
     root.deleteRecursively();
     report+=ok?"AUDIO AUDIT PASS\n":"AUDIO AUDIT FAIL\n";
