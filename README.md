@@ -1,5 +1,5 @@
 # LA BATTERIE — Liberty Music Software
-v0.2.1 / OBSIDIAN FINAL VISUAL CONTROL — development preview.
+v0.2.2 / OBSIDIAN FINAL CERTIFICATION — certification pending — development preview.
 
 Native JUCE/C++ instrument: AU and VST3 on macOS ARM64; VST3 on Windows x64; standalone on both. The nine UI reference layouts are the target, not yet reproduced at final fidelity. The approved flame artwork can be embedded at build time as Assets/metal-factory.jpg; until that file is committed, install it locally in Home/Library. The native visual audit is a separate CI-only executable.
 
