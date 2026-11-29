@@ -147,6 +147,10 @@ public:
 #ifdef LB_VISUAL_AUDIT
     bool audit(const juce::File& folder){
         bool ok=true;juce::String report;folder.createDirectory();
+        // JUCE getComponentAt requires the root component's visible flag.
+        // The offscreen audit has no DAW host to show the editor.
+        setVisible(true);
+        setInterceptsMouseClicks(true,true);
         const std::array<int,2> widths{1324,1040};
         for(bool lang:{false,true})for(int width:widths){
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));
@@ -167,7 +171,9 @@ public:
         english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=1;showMarkers=visible;refresh();
         for(int i=0;i<16;++i){
             auto* target=getComponentAt(hits[i].getBounds().getCentre());
-            if(target!=&hits[i] && (target==nullptr||!hits[i].isParentOf(target))){ok=false;report+="Hit-test target mismatch "+juce::String(i+1)+"\n";}
+            if(target!=&hits[i] && (target==nullptr||!hits[i].isParentOf(target))){
+                ok=false;report+="Hit-test target mismatch "+juce::String(i+1)+" / "+juce::String(lang?"EN":"FR")+" / "+juce::String(width)+" / markers "+juce::String(visible?"on":"off")+" / target "+(target!=nullptr?target->getComponentID():juce::String("null"))+"\n";
+            }
             if(!hits[i].isVisible()||!hits[i].isEnabled()||!hits[i].onClick){ok=false;report+="Missing hit control "+juce::String(i+1)+"\n";continue;}
             hits[i].onClick();
             if(selected!=i||proc.pending[i].exchange(0)!=(int)velocity.getValue()){ok=false;report+="Hit routing error "+juce::String(i+1)+"\n";}
@@ -184,7 +190,9 @@ public:
         report+="Artwork NOT embedded in binary\n";
         #endif
         report+=ok?"Automated snapshot/bounds checks PASS\n":"Automated snapshot/bounds checks FAIL\n";
-        folder.getChildFile("visual-audit.txt").replaceWithText(report);return ok;
+        if(!folder.getChildFile("visual-audit.txt").replaceWithText(report))ok=false;
+        juce::Logger::outputDebugString(report);
+        return ok;
     }
 #endif
     void paint(juce::Graphics& g)override{
