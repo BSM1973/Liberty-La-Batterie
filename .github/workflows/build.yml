@@ -18,10 +18,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.2.5-macOS-ARM64
+            artifact: La-Batterie-v0.3.0-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.2.5-Windows-x64
+            artifact: La-Batterie-v0.3.0-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,10 +45,10 @@ jobs:
             build/LaBatterie_artefacts/Release/Standalone/
           if-no-files-found: error
 
-      - name: Native visual audit (macOS)
+      - name: Native audio and visual audit (macOS)
         if: runner.os == 'macOS'
         run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit visual-audit
-      - name: Native visual audit (Windows)
+      - name: Native audio and visual audit (Windows)
         if: runner.os == 'Windows'
         run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit.exe visual-audit
       - name: Upload visual audit

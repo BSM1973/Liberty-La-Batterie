@@ -335,7 +335,7 @@ private:
         if(flashTicks>0&&lastFlash>=0&&showMarkers){auto q=hit[lastFlash];g.setColour(copper.withAlpha(.65f));g.drawEllipse(40+q.x*1138-20,225+q.y*539-20,40,40,2);}
         box(g,1195,225,417,539);text(g,tr("INSPECTEUR","INSPECTOR"),1215,236,375,30,14,copper,true);line(g,1195,272,1612,272);
         text(g,display(selected),1215,300,375,46,28,ink,true);text(g,"Metal Factory  /  "+juce::String(selected+1).paddedLeft('0',2),1215,347,375,23,14,muted);
-        box(g,1215,380,375,36,bg);text(g,proc.samples[selected].data.getNumSamples()?tr("Échantillon de test chargé","Test sample loaded"):tr("Aucun échantillon chargé","No sample loaded"),1225,384,355,27,14,muted);
+        box(g,1215,380,375,36,bg);text(g,proc.hasSamples(selected)?tr("Échantillon de test chargé","Test sample loaded"):tr("Aucun échantillon chargé","No sample loaded"),1225,384,355,27,14,muted);
         box(g,1215,428,375,123,bg);text(g,tr("VOLUME","VOLUME"),1230,524,105,20,11,muted,true,juce::Justification::centred);text(g,tr("ACCORDAGE","TUNING"),1352,524,105,20,11,muted,true,juce::Justification::centred);text(g,tr("PANORAMIQUE","PAN"),1470,524,105,20,11,muted,true,juce::Justification::centred);
         text(g,tr("NOTE MIDI","MIDI NOTE"),1215,565,140,20,12,muted);text(g,juce::String(notes[selected]),1215,586,140,23,22,copper,true);text(g,tr("VÉLOCITÉ","VELOCITY"),1400,562,180,20,12,muted);
         box(g,40,778,1572,102);text(g,tr("ÉLÉMENTS DU KIT  16","KIT ELEMENTS  16"),55,783,500,22,14,copper,true);
