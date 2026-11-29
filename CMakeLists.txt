@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LaBatterie VERSION 0.2.2 LANGUAGES C CXX)
+project(LaBatterie VERSION 0.2.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
@@ -27,6 +27,10 @@ target_link_libraries(LaBatterie PRIVATE juce::juce_audio_utils juce::juce_recom
 
 if(MSVC)
   target_compile_options(LaBatterie PRIVATE /utf-8)
+endif()
+option(LB_REQUIRE_METAL_ART "Require packaged Metal artwork for certification builds" OFF)
+if(LB_REQUIRE_METAL_ART AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/metal-factory.jpg")
+  message(FATAL_ERROR "Visual certification blocked: Assets/metal-factory.jpg missing")
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/metal-factory.jpg")
   juce_add_binary_data(LaBatterieArtwork SOURCES Assets/metal-factory.jpg)

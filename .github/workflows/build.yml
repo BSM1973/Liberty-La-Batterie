@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      require_artwork:
+        description: Require the embedded Metal Factory artwork
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -13,16 +18,22 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.2.2-macOS-ARM64
+            artifact: La-Batterie-v0.2.3-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.2.2-Windows-x64
+            artifact: La-Batterie-v0.2.3-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check artwork status
+        shell: bash
+        run: |
+          if [ ! -f Assets/metal-factory.jpg ]; then
+            echo "::warning::Metal artwork missing. This is a development build, not a visual certification."
+          fi
       - name: Configure
-        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release -DLB_BUILD_VISUAL_AUDIT=ON
+        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release -DLB_BUILD_VISUAL_AUDIT=ON -DLB_REQUIRE_METAL_ART=${{ inputs.require_artwork == true && 'ON' || 'OFF' }}
       - name: Compile
         run: cmake --build build --config Release --parallel 2
       - uses: actions/upload-artifact@v4

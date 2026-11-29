@@ -45,10 +45,18 @@ public:
             if(key.startsWith("pad"))which=which==2||(which>=8&&which<=13)?11:which>=14?12:10;
             const bool large=key.startsWith("pad")&&r.getHeight()>62;
             const int sz=juce::jlimit(10,24,large?r.getHeight()/4:r.getHeight()/2);
-            if(large){icon(g,which,{float(r.getCentreX()-sz/2),float(r.getY()+r.getHeight()/4),float(sz),float(sz)},copper);r.removeFromTop(r.getHeight()/2);}
+            if(large){
+                icon(g,which,{float(r.getCentreX()-sz/2),float(r.getY()+r.getHeight()/4),float(sz),float(sz)},copper);
+                g.setColour(muted);g.setFont(juce::Font(juce::FontOptions(juce::jmax(9.f,r.getHeight()*.11f))));g.drawFittedText("P"+juce::String(key.substring(3).getIntValue()+1).paddedLeft('0',2),r.removeFromTop(r.getHeight()/5),juce::Justification::centredLeft,1);
+                r.removeFromTop(r.getHeight()/2);
+                auto name=b.getButtonText().upToFirstOccurrenceOf("  /  ",false,false);
+                auto note=b.getButtonText().fromFirstOccurrenceOf("  /  ",false,false);
+                auto nr=r.removeFromRight(juce::jmax(24,r.getWidth()/6));g.setColour(copper);g.setFont(juce::Font(juce::FontOptions(juce::jmax(9.f,r.getHeight()*.30f))));g.drawFittedText(note,nr,juce::Justification::centredRight,1);
+                g.setColour(colour);g.setFont(juce::Font(juce::FontOptions(juce::jlimit(10.f,17.f,r.getHeight()*.30f),juce::Font::bold)));g.drawFittedText(name,r,juce::Justification::centredLeft,1,.8f);return;
+            }
             else {auto ir=r.removeFromLeft(sz+5);icon(g,which,{float(ir.getX()),float(ir.getCentreY()-sz/2),float(sz),float(sz)},colour);}
         }
-        g.setColour(colour);float scale=juce::jlimit(0.65f,1.25f,b.getTopLevelComponent()->getWidth()/1655.f);
+        g.setColour(colour);float scale=juce::jlimit(0.60f,1.33f,b.getParentComponent()!=nullptr?b.getParentComponent()->getWidth()/1655.f:1.f);
         g.setFont(juce::Font(juce::FontOptions(juce::jlimit(9.f,18.f,14.f*scale),juce::Font::bold)));
         g.drawFittedText(b.getButtonText(),r,juce::Justification::centred,1,.75f);
     }
@@ -155,17 +163,25 @@ public:
                 report+=stem+" snapshot and bounds checked\n";
             }
         }
-        page=1;showMarkers=true;refresh();
+        for(bool lang:{false,true})for(int width:widths)for(bool visible:{false,true}){
+        english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=1;showMarkers=visible;refresh();
         for(int i=0;i<16;++i){
+            auto* target=getComponentAt(hits[i].getBounds().getCentre());
+            if(target!=&hits[i] && (target==nullptr||!hits[i].isParentOf(target))){ok=false;report+="Hit-test target mismatch "+juce::String(i+1)+"\n";}
             if(!hits[i].isVisible()||!hits[i].isEnabled()||!hits[i].onClick){ok=false;report+="Missing hit control "+juce::String(i+1)+"\n";continue;}
             hits[i].onClick();
             if(selected!=i||proc.pending[i].exchange(0)!=(int)velocity.getValue()){ok=false;report+="Hit routing error "+juce::String(i+1)+"\n";}
             for(int j=0;j<i;++j)if(hits[i].getBounds().intersects(hits[j].getBounds())){ok=false;report+="Hit control overlap "+juce::String(i+1)+" / "+juce::String(j+1)+"\n";}
         }
-        report+="16 hit callbacks checked (not physical mouse or acoustic test)\n";
+        }\n        report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
         for(int i=0;i<16;++i){if(hit[i].x<=0||hit[i].x>=1||hit[i].y<=0||hit[i].y>=1){ok=false;report+="Invalid hit position\n";}for(int j=0;j<i;++j)if(hit[i].getDistanceFrom(hit[j])<.025f){ok=false;report+="Overlapping hit centers\n";}}
         report+=art.isValid()?"Artwork loaded\n":"Artwork missing: image review incomplete\n";
         report+=art.isValid()?"CERTIFICATION PENDING: manual comparison and physical screen test required\n":"CERTIFICATION BLOCKED: no embedded or installed Metal artwork\n";
+        #if defined(LB_EMBEDDED_ART)
+        report+="Artwork compiled into binary\n";
+        #else
+        report+="Artwork NOT embedded in binary\n";
+        #endif
         report+=ok?"Automated snapshot/bounds checks PASS\n":"Automated snapshot/bounds checks FAIL\n";
         folder.getChildFile("visual-audit.txt").replaceWithText(report);return ok;
     }
@@ -249,6 +265,7 @@ private:
         text(g,tr("Aucune extension commerciale installée","No commercial expansion installed"),1218,418,365,30,15,muted);
     }
     void paintKit(juce::Graphics& g){artView(g,40,225,1138,539);text(g,"METAL FACTORY",65,245,300,34,25,ink,true);text(g,tr("16 ÉLÉMENTS","16 ELEMENTS"),65,721,240,27,12,copper,true);
+        if(!art.isValid())text(g,tr("VISUEL ABSENT — REPÈRES NON CERTIFIÉS","ARTWORK MISSING — MARKERS NOT CERTIFIED"),290,725,850,24,13,copper,true,juce::Justification::centredRight);
         if(flashTicks>0&&lastFlash>=0&&showMarkers){auto q=hit[lastFlash];g.setColour(copper.withAlpha(.65f));g.drawEllipse(40+q.x*1138-20,225+q.y*539-20,40,40,2);}
         box(g,1195,225,417,539);text(g,tr("INSPECTEUR","INSPECTOR"),1215,236,375,30,14,copper,true);line(g,1195,272,1612,272);
         text(g,display(selected),1215,300,375,46,28,ink,true);text(g,"Metal Factory  /  "+juce::String(selected+1).paddedLeft('0',2),1215,347,375,23,14,muted);
@@ -279,7 +296,11 @@ private:
         const char* db[] ={"+15 dB","+7.5","0","-7.5","-15"};
         for(int i=0;i<5;++i)text(g,db[i],356,439+i*71,46,23,12,muted);
         text(g,tr("DSP non implémenté — aucun effet appliqué","DSP not implemented — no effect applied"),404,550,825,40,19,muted,false,juce::Justification::centred);text(g,tr("Paramètres","Parameters"),1300,269,295,28,18,ink,true);
-        text(g,fxName(currentFx),1300,336,295,38,26,ink,true);text(g,tr("Module à venir","Module pending"),1300,398,295,30,15,muted);
+        text(g,fxName(currentFx),1300,336,295,38,26,ink,true);text(g,tr("Module inactif — DSP à venir","Inactive module — DSP pending"),1300,378,295,30,14,muted);
+        const char* fr[4][4]={{"Graves","Médiums","Fréq. médium","Aigus"},{"Seuil","Ratio","Attaque","Relâchement"},{"Drive","Tonalité","Mélange","Sortie"},{"Taille","Décroissance","Pré-délai","Mélange"}};
+        const char* en[4][4]={{"Low","Mid","Mid frequency","High"},{"Threshold","Ratio","Attack","Release"},{"Drive","Tone","Mix","Output"},{"Size","Decay","Pre-delay","Mix"}};
+        for(int j=0;j<4;++j){int x=1300+(j%2)*151,y=417+(j/2)*112;box(g,x,y,142,104,bg);text(g,tr(fr[currentFx][j],en[currentFx][j]),x+8,y+11,126,28,14,muted,false,juce::Justification::centred);text(g,"—",x+8,y+52,126,25,20,muted,false,juce::Justification::centred);}
+        text(g,tr("Aucun réglage audio disponible","No audio adjustment available"),1300,650,295,30,13,muted);
     }
     juce::String fxName(int i)const{const char* f[]={"Égaliseur","Compression","Saturation","Ambiance"};const char* e[]={"Equalizer","Compression","Saturation","Ambience"};return tr(f[i],e[i]);}
     void paintGrooves(juce::Graphics& g){box(g,40,262,280,615);box(g,336,262,975,615);box(g,1327,262,285,615);
@@ -296,7 +317,7 @@ private:
         text(g,tr("Motif","Pattern"),110,511,700,24,14,muted,true);text(g,tr("DÉBUT / DURÉE","START / LENGTH"),1000,511,190,24,12,muted,true);text(g,juce::String(song.size())+tr(" SECTIONS"," SECTIONS")+"  /  "+juce::String(total)+tr(" MESURES"," BARS"),950,280,245,40,14,copper,true,juce::Justification::centredRight);text(g,tr("Édition de structure uniquement — sans lecture","Structure editing only — no playback"),60,839,1140,25,13,muted);
         if(!song.empty()){text(g,juce::String(section+1).paddedLeft('0',2),1257,350,330,65,46,copper,true);text(g,grooveNames[song[section]],1257,420,330,35,20,ink,true);}
     }
-    void paintPerformance(juce::Graphics& g){box(g,40,262,1181,615);box(g,1237,262,375,615);text(g,tr("Matrice de frappe","Pad matrix"),60,284,1000,40,24,ink,true);text(g,tr("ASSIGNATION","ASSIGNMENT"),1257,278,330,25,13,copper,true);text(g,display(selected),1257,305,330,38,26,ink,true);text(g,juce::String(notes[selected])+" MIDI",1257,357,330,55,42,copper,true);text(g,tr("Vélocité du test","Test velocity"),1257,512,330,25,15,muted);text(g,tr("Mappage fixe — MIDI Learn à venir","Fixed mapping — MIDI Learn pending"),1257,415,330,35,14,muted);text(g,tr("DERNIÈRE FRAPPE","LAST HIT"),1257,810,330,25,12,muted,true);if(lastFlash>=0)text(g,display(lastFlash),1257,837,330,25,16,copper,true);}
+    void paintPerformance(juce::Graphics& g){box(g,40,262,1181,615);box(g,1237,262,375,615);text(g,tr("Matrice de frappe","Pad matrix"),60,284,1000,40,24,ink,true);text(g,tr("ASSIGNATION","ASSIGNMENT"),1257,278,330,25,13,copper,true);text(g,display(selected),1257,305,330,38,26,ink,true);text(g,juce::String(notes[selected])+" MIDI",1257,357,330,55,42,copper,true);text(g,tr("Vélocité du test","Test velocity"),1257,512,330,25,15,muted);text(g,tr("Note MIDI","MIDI note"),1257,415,330,25,14,muted);box(g,1257,447,330,36,bg);text(g,juce::String(notes[selected])+tr(" / Assignation fixe"," / Fixed assignment"),1270,450,304,29,14,ink);text(g,tr("DERNIÈRE FRAPPE","LAST HIT"),1257,810,330,25,12,muted,true);if(lastFlash>=0)text(g,display(lastFlash),1257,837,330,25,16,copper,true);}
     void refresh(){
         for(auto* c:getChildren())if(c!=&language)c->setVisible(false);
         for(int i=0;i<9;++i){setButton(nav[i],u(english?enTabs[i]:tabs[i]),i==page);show(nav[i],40+navOffset(i),83,navWidth(i),48);}
