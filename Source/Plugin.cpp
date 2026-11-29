@@ -10,6 +10,8 @@
 #include <functional>
 #include <thread>
 #include <map>
+#include <chrono>
+#include <limits>
 
 namespace {
 constexpr int slots=16;
@@ -36,9 +38,19 @@ public:
         }
         return p;
     }
-    struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1;};
-    struct Layer{int maximumVelocity=127;int minimumVelocity=1; std::vector<Sample> takes; size_t next=0;};
-    struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;};
+    static constexpr int pageFrames=16384,attackFrames=32768,voiceCount=64,pagesPerVoice=2;
+    struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1,totalFrames=0;juce::File streamFile;float trimGain=1.f;bool streamed()const{return streamFile!=juce::File{};}};
+    struct Layer{int maximumVelocity=127;int minimumVelocity=1;int originalMin=1; std::vector<Sample> takes; size_t next=0,rotation=0;};
+    struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;float fade=1.f,lastL=0.f,lastR=0.f;bool missing=false;};
+    struct StreamPage{
+        // 0 free, 1 requested, 2 filling, 3 ready. Only audio thread releases ready pages.
+        std::atomic<int> state{0};
+        std::uint64_t generation=0;int base=0,validFrames=0;
+        juce::AudioBuffer<float> pcm{2,pageFrames+1};
+    };
+    std::atomic<std::uint64_t> streamUnderruns{0},streamReads{0},streamReadBytes{0},callbackBlocks{0},callbackNanos{0},peakCallbackNanos{0},diskReadNanos{0},residentPcmBytes{0};
+    std::atomic<int> streamedSamples{0};
+    static constexpr std::uint64_t cacheBytes=std::uint64_t(voiceCount)*pagesPerVoice*(pageFrames+1)*2*sizeof(float);
     static juce::File developmentDirectory(){
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
     }
@@ -49,12 +61,13 @@ public:
             pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));
         }
         loadSource(dir,false,false);
+        streamWorker=std::thread([this]{streamLoop();});
         if(dir==developmentDirectory()){
             const auto path=sourcePreference().loadFileAsString().trim();
             if(path.isNotEmpty()&&juce::File::isAbsolutePath(path))requestImport(juce::File(path),false);
         }
     }
-    ~Processor()override{if(importWorker.joinable())importWorker.join();}
+    ~Processor()override{if(importWorker.joinable())importWorker.join();stopStream.store(true);if(streamWorker.joinable())streamWorker.join();}
     int midiNote(int slot)const noexcept{return (int)noteMap[slot]->load();}
     void setMidiNote(int slot,int note){if(slot>=0&&slot<slots)if(auto* p=state.getParameter(id("note",slot)))p->setValueNotifyingHost(p->convertTo0to1((float)juce::jlimit(0,127,note)));}
     // -2 idle, -1 decoding, 0 failed, 1..16 loaded. Worker owns its file input.
@@ -82,8 +95,7 @@ public:
     bool rotateTakes(int slot,int index){
         const juce::ScopedLock lock(getCallbackLock());auto& v=bank[slot];
         if(index<0||index>=(int)v.size()||v[(size_t)index].takes.size()<2)return false;
-        for(auto& voice:voices)voice=Voice{}; // sample addresses must not move under active voices
-        auto& l=v[(size_t)index];std::rotate(l.takes.begin(),l.takes.begin()+1,l.takes.end());l.next=0;return true;
+        auto& l=v[(size_t)index];l.rotation=(l.rotation+1)%l.takes.size();l.next=0;return true;
     }
     bool canEditLayers()const{const juce::ScopedLock lock(getCallbackLock());return !strictVelocity;}
     juce::AudioProcessorValueTreeState state;
@@ -98,8 +110,9 @@ public:
     }
     size_t sampleCount()const noexcept {size_t n=0;for(const auto& count:slotCounts)n+=count.load();return n;}
     void prepareToPlay(double sr,int)override{
+        const juce::ScopedLock lock(getCallbackLock());
         rate=std::isfinite(sr)&&sr>0?sr:44100;
-        for(auto& v:voices)v=Voice{};
+        resetVoices();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
         lastHit.store(-1);nextVoice=0;
@@ -113,48 +126,146 @@ public:
         auto* layer=&layers.front();
         for(auto& candidate:layers){if(candidate.minimumVelocity>midiVelocity)break;layer=&candidate;}
         if(strictVelocity&&(midiVelocity<layer->minimumVelocity||midiVelocity>layer->maximumVelocity))return;
-        const auto* sample=&layer->takes[layer->next];
+        const auto* sample=&layer->takes[(layer->next+layer->rotation)%layer->takes.size()];
         layer->next=(layer->next+1)%layer->takes.size();
         auto it=std::find_if(voices.begin(),voices.end(),[](auto& v){return v.slot<0;});
         if(it==voices.end()){it=voices.begin()+nextVoice;nextVoice=(nextVoice+1)%voices.size();}
-        *it={i,0,vel,sample};
+        const int voiceIndex=(int)std::distance(voices.begin(),it);
+        ++generations[voiceIndex];*it={i,0,vel,sample};
+        if(sample->streamed())requestPages(voiceIndex,*sample,0);
     }
     void render(juce::AudioBuffer<float>& b,int begin,int end){
         bool anySolo=false; for(auto* x:solo)anySolo|=x->load()>0.5f;
         for(auto& v:voices){
             if(v.slot<0)continue;
-            const auto i=v.slot; const auto& s=*v.sample; auto len=s.data.getNumSamples();
+            const auto i=v.slot; const auto& s=*v.sample; const int len=s.totalFrames;const int voiceIndex=(int)(&v-voices.data());
+            if(s.streamed())requestPages(voiceIndex,s,(int)v.pos);
             const bool audible=mute[i]->load()<0.5f&&(!anySolo||solo[i]->load()>0.5f);
-            float level=juce::Decibels::decibelsToGain(gain[i]->load())*v.velocity*(audible?1.f:0.f);
+            float level=juce::Decibels::decibelsToGain(gain[i]->load())*v.velocity*s.trimGain*(audible?1.f:0.f);
             float p=pan[i]->load(); float left=level*std::sqrt(1.f-juce::jmax(0.f,p)); float right=level*std::sqrt(1.f+juce::jmin(0.f,p));
             for(int t=begin;t<end;++t){
                 int a=(int)v.pos; if(a>=len){v.slot=-1;break;}
                 int z=juce::jmin(a+1,len-1); float frac=(float)(v.pos-a);
-                for(int c=0;c<2;++c){int sc=juce::jmin(c,s.data.getNumChannels()-1); auto* data=s.data.getReadPointer(sc); b.addSample(c,t,(data[a]+(data[z]-data[a])*frac)*(c==0?left:right));}
+                float l=0.f,r=0.f;bool ready=false;
+                if(z<s.data.getNumSamples()){
+                    const auto* x=s.data.getReadPointer(0);const auto* y=s.data.getReadPointer(s.data.getNumChannels()-1);
+                    l=x[a]+(x[z]-x[a])*frac;r=y[a]+(y[z]-y[a])*frac;ready=true;
+                }else if(s.streamed()){
+                    if(a%pageFrames==0)requestPages(voiceIndex,s,a);
+                    const int base=(a/pageFrames)*pageFrames;
+                    for(int k=0;k<pagesPerVoice;++k){
+                        auto& page=streamPages[voiceIndex*pagesPerVoice+k];
+                        if(page.state.load(std::memory_order_acquire)!=3||page.generation!=generations[voiceIndex]||page.base!=base||z-base>=page.validFrames)continue;
+                        const auto* x=page.pcm.getReadPointer(0);const auto* y=page.pcm.getReadPointer(1);
+                        l=x[a-base]+(x[z-base]-x[a-base])*frac;r=y[a-base]+(y[z-base]-y[a-base])*frac;ready=true;break;
+                    }
+                }
+                // Fade down/up on missing pages instead of outputting stale data or blocking for disk.
+                if(ready){if(v.missing){v.fade=0.f;v.missing=false;}v.fade=juce::jmin(1.f,v.fade+1.f/64.f);v.lastL=l;v.lastR=r;l*=v.fade;r*=v.fade;}
+                else {if(!v.missing){streamUnderruns.fetch_add(1,std::memory_order_relaxed);v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
+                b.addSample(0,t,l*left);b.addSample(1,t,r*right);
                 v.pos+=s.rate/rate;
             }
         }
     }
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
+        const auto began=std::chrono::steady_clock::now();
+        const juce::ScopedLock callbackGuard(getCallbackLock());
         juce::ScopedNoDenormals guard; b.clear();
         for(int i=0;i<slots;++i){int v=pending[i].exchange(0);if(v)start(i,v/127.f);}
         int cursor=0;
         for(auto event:midi){const auto m=event.getMessage(); if(!m.isNoteOn())continue; int t=juce::jlimit(cursor,b.getNumSamples(),event.samplePosition);render(b,cursor,t);cursor=t;for(int i=0;i<slots;++i)if(midiNote(i)==m.getNoteNumber())start(i,m.getFloatVelocity());}
         render(b,cursor,b.getNumSamples());b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+        const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();callbackBlocks.fetch_add(1,std::memory_order_relaxed);callbackNanos.fetch_add(ns,std::memory_order_relaxed);auto peak=peakCallbackNanos.load(std::memory_order_relaxed);if(ns>peak)peakCallbackNanos.store(ns,std::memory_order_relaxed);
     }
     const juce::String getName()const override{return "La Batterie";}
     bool acceptsMidi()const override{return true;} bool producesMidi()const override{return false;} bool isMidiEffect()const override{return false;}
     double getTailLengthSeconds()const override{return 30;}
     int getNumPrograms()override{return 1;} int getCurrentProgram()override{return 0;} void setCurrentProgram(int)override{} const juce::String getProgramName(int)override{return "Metal Factory";} void changeProgramName(int,const juce::String&)override{}
     bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;
-    void getStateInformation(juce::MemoryBlock& b)override{if(auto x=state.copyState().createXml())copyXmlToBinary(*x,b);}
-    void setStateInformation(const void* d,int n)override{if(auto x=getXmlFromBinary(d,n))if(x->hasTagName(state.state.getType()))state.replaceState(juce::ValueTree::fromXml(*x));}
+    void getStateInformation(juce::MemoryBlock& b)override{
+        auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
+        {const juce::ScopedLock lock(getCallbackLock());juce::ValueTree edits("BankEdits");edits.setProperty("source",activeSource,nullptr);
+         for(int i=0;i<slots;++i)for(const auto& l:bank[i]){juce::ValueTree e("Layer");e.setProperty("slot",i,nullptr);e.setProperty("original",l.originalMin,nullptr);e.setProperty("minimum",l.minimumVelocity,nullptr);e.setProperty("rotation",(int)l.rotation,nullptr);e.setProperty("takes",(int)l.takes.size(),nullptr);edits.addChild(e,-1,nullptr);}
+         if(activeSource.isEmpty()&&pendingEdits.isValid())edits=pendingEdits.createCopy();tree.addChild(edits,-1,nullptr);}
+        if(auto x=tree.createXml())copyXmlToBinary(*x,b);
+    }
+    void setStateInformation(const void* d,int n)override{
+        if(auto x=getXmlFromBinary(d,n))if(x->hasTagName(state.state.getType())){
+            auto tree=juce::ValueTree::fromXml(*x);auto edits=tree.getChildWithName("BankEdits");if(edits.isValid())tree.removeChild(edits,nullptr);
+            state.replaceState(tree);const juce::ScopedLock lock(getCallbackLock());pendingEdits=edits.createCopy();applyEdits();
+        }
+    }
 private:
     std::array<std::vector<Layer>,slots> bank;
     std::array<std::atomic<int>,slots> slotCounts{};
     std::array<std::atomic<float>*,slots> noteMap{};
-    std::thread importWorker;
+    std::thread importWorker,streamWorker;
+    std::atomic<bool> stopStream{false},cacheAvailable{false};
+    std::unique_ptr<StreamPage[]> streamPages;
+    std::array<std::uint64_t,voiceCount> generations{};
+    juce::String activeSource;
+    juce::ValueTree pendingEdits;
     bool strictVelocity=false;
+    void resetVoices(){for(int i=0;i<voiceCount;++i){++generations[i];voices[i]=Voice{};}}
+    void applyEdits(){
+        if(!pendingEdits.isValid()||pendingEdits.getProperty("source").toString()!=activeSource)return;
+        for(int i=0;i<slots;++i){
+            auto& layers=bank[i];std::vector<int> mins;mins.reserve(layers.size());
+            for(auto& l:layers){
+                int min=l.originalMin;
+                for(auto e:pendingEdits){if((int)e.getProperty("slot",-1)!=i||(int)e.getProperty("original",-1)!=l.originalMin||(int)e.getProperty("takes",0)!=(int)l.takes.size())continue;
+                    if(!strictVelocity)min=juce::jlimit(1,127,(int)e.getProperty("minimum",min));
+                    l.rotation=(size_t)juce::jlimit(0,(int)l.takes.size()-1,(int)e.getProperty("rotation",0));l.next=0;break;
+                }mins.push_back(min);
+            }
+            bool valid=true;for(size_t k=1;k<mins.size();++k)if(mins[k]<=mins[k-1])valid=false;
+            if(valid&&!strictVelocity)for(size_t k=0;k<mins.size();++k)layers[k].minimumVelocity=mins[k];
+        }pendingEdits={};
+    }
+    void requestPages(int voiceIndex,const Sample& sample,int position){
+        if(!cacheAvailable.load(std::memory_order_acquire))return;
+        const int first=juce::jmax(attackFrames,(position/pageFrames)*pageFrames);
+        for(int k=0;k<pagesPerVoice;++k){
+            auto& p=streamPages[voiceIndex*pagesPerVoice+k];
+            if(p.state.load(std::memory_order_acquire)==3&&(p.generation!=generations[voiceIndex]||p.base<first||p.base>=first+pagesPerVoice*pageFrames||p.validFrames<=0))p.state.store(0,std::memory_order_release);
+        }
+        for(int target=first;target<first+pagesPerVoice*pageFrames&&target<sample.totalFrames;target+=pageFrames){
+            bool exists=false;StreamPage* free=nullptr;
+            for(int k=0;k<pagesPerVoice;++k){
+                auto& p=streamPages[voiceIndex*pagesPerVoice+k];int state=p.state.load(std::memory_order_acquire);
+                if(state==0){if(!free)free=&p;}
+                else if(p.generation==generations[voiceIndex]&&p.base==target)exists=true;
+            }
+            if(!exists&&free){free->generation=generations[voiceIndex];free->base=target;free->validFrames=0;free->state.store(1,std::memory_order_release);}
+        }
+    }
+    void streamLoop(){
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        while(!stopStream.load(std::memory_order_acquire)){
+            bool work=false;
+            if(cacheAvailable.load(std::memory_order_acquire))for(int i=0;i<voiceCount*pagesPerVoice;++i){
+                auto& page=streamPages[i];int requested=1;
+                if(!page.state.compare_exchange_strong(requested,2,std::memory_order_acq_rel))continue;
+                work=true;juce::File file;int length=0,channels=0;double sampleRate=0;
+                {const juce::ScopedLock lock(getCallbackLock());int voiceIndex=i/pagesPerVoice;const auto& v=voices[voiceIndex];
+                 if(page.generation==generations[voiceIndex]&&v.slot>=0&&v.sample&&v.sample->streamed()){file=v.sample->streamFile;length=v.sample->totalFrames;channels=v.sample->data.getNumChannels();sampleRate=v.sample->rate;}}
+                int valid=0;
+                if(file!=juce::File{}&&page.base<length){
+                    const auto began=std::chrono::steady_clock::now();
+                    try{std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+                    const int count=juce::jmin(pageFrames+1,length-page.base);
+                    if(reader&&reader->lengthInSamples==length&&reader->numChannels==(unsigned)channels&&reader->sampleRate==sampleRate&&reader->read(&page.pcm,0,count,page.base,true,true)){
+                        if(channels==1)page.pcm.copyFrom(1,0,page.pcm,0,0,count);
+                        valid=count;streamReads.fetch_add(1,std::memory_order_relaxed);streamReadBytes.fetch_add((std::uint64_t)count*channels*sizeof(float),std::memory_order_relaxed);
+                    }}catch(...){}
+                    diskReadNanos.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count(),std::memory_order_relaxed);
+                }
+                page.validFrames=valid;page.state.store(3,std::memory_order_release);
+            }
+            if(!work)juce::Thread::sleep(1);
+        }
+    }
     static constexpr std::uint64_t memoryLimit=512ull*1024ull*1024ull;
     std::uint64_t residentBytes=0;
     static juce::File sourcePreference(){return developmentDirectory().getParentDirectory().getChildFile("DevelopmentSource.txt");}
@@ -204,8 +315,8 @@ private:
         if(entries.size()>20000)return 0;
         std::sort(entries.begin(),entries.end(),[](const Entry& a,const Entry& b){return a.path.compare(b.path)<0;});
         decltype(bank) incoming;
-        std::uint64_t bytesUsed=0;
-        auto load=[&](int slot,int minimum,int rr,const Entry& entry,int maximum=127)->bool{
+        std::uint64_t bytesUsed=0;int streamCount=0;
+        auto load=[&](int slot,int minimum,int rr,const Entry& entry,int maximum=127,float trimGain=1.f)->bool{
             auto& layers=incoming[slot];
             auto layer=std::find_if(layers.begin(),layers.end(),[&](const Layer& l){return l.minimumVelocity==minimum;});
             if(layer!=layers.end()&&std::any_of(layer->takes.begin(),layer->takes.end(),[&](const Sample& s){return s.roundRobin==rr;}))return false;
@@ -217,13 +328,16 @@ private:
                 reader.reset(formats.createReaderFor(std::move(stream)));
             }else reader.reset(formats.createReaderFor(entry.file));
             if(!reader||!std::isfinite(reader->sampleRate)||reader->sampleRate<8000||reader->sampleRate>192000||reader->numChannels<1||reader->numChannels>2||reader->lengthInSamples<=0||reader->lengthInSamples>reader->sampleRate*30.0)return false;
-            const auto bytes=std::uint64_t(reader->lengthInSamples)*reader->numChannels*sizeof(float);
+            const bool streaming=autoMap&&entry.zipIndex<0&&reader->lengthInSamples>attackFrames+1;
+            const int frames=streaming?attackFrames+1:(int)reader->lengthInSamples;
+            const auto bytes=std::uint64_t(frames)*reader->numChannels*sizeof(float);
             if(bytes>memoryLimit-bytesUsed)return false;
-            Sample sample;sample.rate=reader->sampleRate;sample.roundRobin=rr;
-            sample.data.setSize((int)reader->numChannels,(int)reader->lengthInSamples);
+            Sample sample;sample.rate=reader->sampleRate;sample.roundRobin=rr;sample.totalFrames=(int)reader->lengthInSamples;sample.trimGain=trimGain;
+            if(streaming)sample.streamFile=entry.file;
+            sample.data.setSize((int)reader->numChannels,frames);
             if(!reader->read(&sample.data,0,sample.data.getNumSamples(),0,true,true))return false;
-            if(layer==layers.end()){layers.push_back(Layer{});layer=std::prev(layers.end());layer->minimumVelocity=minimum;layer->maximumVelocity=maximum;}
-            layer->takes.push_back(std::move(sample));bytesUsed+=bytes;return true;
+            if(layer==layers.end()){layers.push_back(Layer{});layer=std::prev(layers.end());layer->minimumVelocity=minimum;layer->originalMin=minimum;layer->maximumVelocity=maximum;}
+            layer->takes.push_back(std::move(sample));bytesUsed+=bytes;if(streaming)++streamCount;return true;
         };
         auto basename=[](const juce::String& path){return path.fromLastOccurrenceOf("/",false,false);};
         const std::regex mapped(R"(^([0-9]{1,3})_v([0-9]{1,3})_rr([0-9]{1,2})\.(wav|aiff|aif)$)",std::regex::icase);
@@ -243,7 +357,7 @@ private:
             auto emit=[&]{
                 if(section!="region")return;
                 auto ops=global;for(auto& kv:group)ops[kv.first]=kv.second;for(auto& kv:region)ops[kv.first]=kv.second;
-                for(auto& kv:ops)if(kv.first!="sample"&&kv.first!="key"&&kv.first!="lokey"&&kv.first!="hikey"&&kv.first!="lovel"&&kv.first!="hivel"&&kv.first!="seq_length"&&kv.first!="seq_position"&&kv.first!="loop_mode"&&kv.first!="pitch_keycenter"){ok=false;return;}
+                for(auto& kv:ops)if(kv.first!="sample"&&kv.first!="key"&&kv.first!="lokey"&&kv.first!="hikey"&&kv.first!="lovel"&&kv.first!="hivel"&&kv.first!="seq_length"&&kv.first!="seq_position"&&kv.first!="loop_mode"&&kv.first!="pitch_keycenter"&&kv.first!="volume"){ok=false;return;}
                 int key=number(ops,"key",-1),lo=number(ops,"lokey",key),hi=number(ops,"hikey",key);
                 int min=number(ops,"lovel",1),max=number(ops,"hivel",127),rr=number(ops,"seq_position",1),length=number(ops,"seq_length",1);
                 if(lo<0||hi!=lo||lo>127||min<1||max>127||min>max||rr<1||length<rr||length>32){ok=false;return;}
@@ -255,7 +369,8 @@ private:
                 if(path.startsWith("/")||path.contains(":")||("/"+path+"/").contains("/../")||!audioPath(path)){ok=false;return;}
                 auto file=source.getSiblingFile(path);
                 if(!file.isAChildOf(source.getParentDirectory())||!file.existsAsFile()){ok=false;return;}
-                if(!load(slot,min,rr,Entry{path,file,-1},max)){ok=false;return;}
+                float trim=1.f;auto volume=ops.find("volume");if(volume!=ops.end()){if(!std::regex_match(volume->second,std::regex(R"([+-]?[0-9]+(\.[0-9]+)?)"))){ok=false;return;}float db=std::stof(volume->second);if(!std::isfinite(db)||db<-96||db>12){ok=false;return;}trim=juce::Decibels::decibelsToGain(db);}
+                if(!load(slot,min,rr,Entry{path,file,-1},max,trim)){ok=false;return;}
                 // Length and position must agree for every take in a layer.
                 auto keyPair=std::make_pair(slot,min);
                 auto it=sfzLengths.find(keyPair);
@@ -324,19 +439,22 @@ private:
             for(auto& layer:instrument)std::sort(layer.takes.begin(),layer.takes.end(),[](const Sample& a,const Sample& b){return a.roundRobin<b.roundRobin;});
         }
         if(count==0)return 0; // Existing bank stays intact.
+        auto newCache=streamCount>0&&!cacheAvailable.load()?std::make_unique<StreamPage[]>(voiceCount*pagesPerVoice):nullptr;
         {
             // Only the pointer/container swap and voice reset are locked. Old PCM is destroyed outside the lock.
             const juce::ScopedLock lock(getCallbackLock());
-            for(auto& voice:voices)voice=Voice{};
+            resetVoices();
             for(auto& p:pending)p.store(0);
             lastHit.store(-1);nextVoice=0;
-            bank.swap(incoming);residentBytes=bytesUsed;strictVelocity=sfz;
+            bank.swap(incoming);residentBytes=bytesUsed;strictVelocity=sfz;activeSource=source.getFullPathName();
+            if(newCache){streamPages=std::move(newCache);cacheAvailable.store(true,std::memory_order_release);}
+            residentPcmBytes.store(bytesUsed);streamedSamples.store(streamCount);applyEdits();
             for(int i=0;i<slots;++i){int n=0;for(const auto& l:bank[i])n+=(int)l.takes.size();slotCounts[i].store(n);}
         }
         if(remember){auto pref=sourcePreference();if(pref.getParentDirectory().createDirectory().wasOk())pref.replaceWithText(source.getFullPathName());}
         return count;
     }
-    std::array<Voice,64> voices{}; size_t nextVoice=0;double rate=44100;
+    std::array<Voice,voiceCount> voices{}; size_t nextVoice=0;double rate=44100;
     std::atomic<float>* master=nullptr;
     std::array<std::atomic<float>*,slots> gain{},pan{},mute{},solo{};
 };
@@ -444,9 +562,37 @@ static bool auditAudio(const juce::File& out){
             check(p.rotateTakes(0,0)&&std::abs(hit(60)-.2f*60/127)<.0001f,"round robin order edit");
             check(!p.editLayerMin(0,1,70),"SFZ range edit protected");
             check(p.importSource(root,false)==2&&p.editLayerMin(0,1,70)&&p.layerInfo(0,1).min==70,"native velocity threshold edit");
-            auto bad=root.getChildFile("unsupported.sfz");bad.replaceWithText("<region> key=36 sample=36.wav volume=-6");
+            auto bad=root.getChildFile("unsupported.sfz");bad.replaceWithText("<region> key=36 sample=36.wav offset=1");
             check(p.importSource(bad,false)==0&&p.loaded()==2,"unsupported SFZ preserves previous kit");
         }
+    }
+    {
+        auto dir=root.getChildFile("stream-fixture");dir.createDirectory();
+        const int length=96000;bool writtenLong=false;
+        {juce::WavAudioFormat fmt;auto stream=std::make_unique<juce::FileOutputStream>(dir.getChildFile("36.wav"));
+         if(stream->openedOk()){std::unique_ptr<juce::AudioFormatWriter> writer(fmt.createWriterFor(stream.get(),48000,2u,24,juce::StringPairArray{},0));if(writer){stream.release();juce::AudioBuffer<float> data(2,length);for(int n=0;n<length;++n){data.setSample(0,n,.2f+(n%101)*.001f);data.setSample(1,n,.1f+(n%79)*.001f);}writtenLong=writer->writeFromAudioSampleBuffer(data,0,length);}}}
+        Processor ram(dir),disk(root.getChildFile("empty-stream"));disk.prepareToPlay(48000,256);ram.prepareToPlay(48000,256);
+        check(writtenLong&&disk.importSource(dir,false)==1&&disk.streamedSamples.load()==1&&disk.residentPcmBytes.load()==std::uint64_t(32769)*2*sizeof(float),"streaming attack preload and resident PCM size");
+        juce::AudioBuffer<float> a(2,256),b(2,256);bool equal=true;
+        for(int offset=0;offset<length+256;offset+=256){
+            juce::MidiBuffer ma,mb;if(offset==0){ma.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);mb=ma;}
+            ram.processBlock(a,ma);disk.processBlock(b,mb);
+            for(int c=0;c<2;++c)for(int n=0;n<256;++n)if(std::abs(a.getSample(c,n)-b.getSample(c,n))>.0001f)equal=false;
+            // Give the asynchronous worker real wall-clock opportunities, including each page boundary.
+            juce::Thread::sleep(5);
+        }
+        check(equal&&disk.streamUnderruns.load()==0&&disk.streamReads.load()>0,"paced two-second streaming matches RAM reference");
+        report+="stream metrics: resident PCM bytes="+juce::String((juce::int64)disk.residentPcmBytes.load())+" cache bytes="+juce::String((juce::int64)Processor::cacheBytes)+" decoded bytes read="+juce::String((juce::int64)disk.streamReadBytes.load())+" reads="+juce::String((juce::int64)disk.streamReads.load())+" read ns="+juce::String((juce::int64)disk.diskReadNanos.load())+" callback blocks="+juce::String((juce::int64)disk.callbackBlocks.load())+" callback ns="+juce::String((juce::int64)disk.callbackNanos.load())+" peak callback ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+"\n";
+    }
+    {
+        Processor p(root);check(p.editLayerMin(0,1,70)&&p.rotateTakes(0,0),"edit layers and RR before project save");
+        juce::MemoryBlock saved;p.getStateInformation(saved);Processor restored(root);restored.setStateInformation(saved.getData(),(int)saved.getSize());restored.prepareToPlay(48000,64);
+        juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)60),0);restored.processBlock(audio,midi);
+        check(restored.layerInfo(0,1).min==70&&std::abs(audio.getSample(0,0)-.2f*60/127)<.0001f,"project restores matching bank velocity threshold and RR rotation");
+        auto sfz=root.getChildFile("volume.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav volume=-6");
+        check(restored.importSource(sfz,false)==1,"SFZ per-region volume imported");
+        restored.prepareToPlay(48000,64);midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);restored.processBlock(audio,midi);
+        check(std::abs(audio.getSample(0,0)-.9f*juce::Decibels::decibelsToGain(-6.f))<.0001f,"SFZ volume applied to rendered PCM");
     }
     root.deleteRecursively();
     report+=ok?"AUDIO AUDIT PASS\n":"AUDIO AUDIT FAIL\n";
