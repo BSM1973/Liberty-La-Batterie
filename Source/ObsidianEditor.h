@@ -40,7 +40,12 @@ public:
             return;
         }
         if(key.startsWith("hit")){if(!b.getProperties().getWithDefault("markers",true)&&!b.isMouseOver())return;g.setColour(colour);g.setFont(juce::Font(juce::FontOptions(juce::jmax(9.f,r.getHeight()*.51f),juce::Font::bold)));g.drawFittedText(b.getButtonText(),r,juce::Justification::centred,1);return;}
-        if(key.startsWith("nav")||key.startsWith("pad")||key=="settings"){
+        if(key=="settings"){
+            const float side=(float)juce::jmin(r.getWidth(),r.getHeight())*.56f;
+            icon(g,9,juce::Rectangle<float>(side,side).withCentre(r.toFloat().getCentre()),colour);
+            return;
+        }
+        if(key.startsWith("nav")||key.startsWith("pad")){
             int which=key=="settings"?9:key.startsWith("nav")?key.substring(3).getIntValue():key.substring(3).getIntValue();
             if(key.startsWith("pad"))which=which==2||(which>=8&&which<=13)?11:which>=14?12:10;
             const bool large=key.startsWith("pad")&&r.getHeight()>62;
@@ -109,7 +114,7 @@ public:
         button(previous,"",[this]{strip=0;refresh();});button(next,"",[this]{strip=1;refresh();});
         button(loadArt,"",[this]{chooseArtwork();});
         button(settings,"FR / EN",[this]{language.setVisible(!language.isVisible());language.toFront(false);});settings.setComponentID("settings");
-        language.addItem("Français",1);language.addItem("English",2);language.setSelectedId(english?2:1,juce::dontSendNotification);
+        language.addItem(u("Français"),1);language.addItem("English",2);language.setSelectedId(english?2:1,juce::dontSendNotification);
         language.onChange=[this]{english=language.getSelectedId()==2;proc.state.state.setProperty("uiEnglish",english,nullptr);language.setVisible(false);refresh();};
         addChildComponent(language);
         for(int i=0;i<slots;++i){
@@ -156,6 +161,16 @@ public:
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));
             for(int i=0;i<9;++i){
                 page=i;language.setVisible(false);refresh();
+                if(!isResizable()||resizableCorner==nullptr||!resizableCorner->isVisible()
+                   ||resizableCorner->getWidth()<8||resizableCorner->getHeight()<8
+                   ||!getLocalBounds().contains(resizableCorner->getBounds())){
+                    ok=false;report+="RESIZE HANDLE MISSING "+juce::String(i+1)+" / "+juce::String(width)+"\n";
+                }else{
+                    auto point=resizableCorner->getBounds().getBottomRight()-juce::Point<int>(3,3);
+                    if(getComponentAt(point)!=resizableCorner.get()){
+                        ok=false;report+="RESIZE HANDLE NOT HITTABLE "+juce::String(i+1)+" / "+juce::String(width)+"\n";
+                    }
+                }
                 auto stem=juce::String(lang?"EN":"FR")+"-"+juce::String(width)+"-"+juce::String(i+1).paddedLeft('0',2);
                 auto snapshot=createComponentSnapshot(getLocalBounds(),true,1.f);
                 juce::File file=folder.getChildFile(stem+".png");juce::FileOutputStream out(file);juce::PNGImageFormat fmt;
@@ -181,6 +196,14 @@ public:
         }
         }
         report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
+        for(int width:{1040,1324,1655}){
+            auto requested=juce::Rectangle<int>(getX(),getY(),width,juce::roundToInt(width*double(H)/W));
+            setBoundsConstrained(requested);refresh();
+            if(std::abs(getWidth()-width)>2||std::abs(getHeight()-requested.getHeight())>2){
+                ok=false;report+="CONSTRAINED RESIZE ERROR "+juce::String(width)+"\n";
+            }
+        }
+        report+="Resize grip visibility and hit target checked for 36 snapshots; constrained resize checked at three sizes (offscreen, not host drag).\n";
         for(int i=0;i<16;++i){if(hit[i].x<=0||hit[i].x>=1||hit[i].y<=0||hit[i].y>=1){ok=false;report+="Invalid hit position\n";}for(int j=0;j<i;++j)if(hit[i].getDistanceFrom(hit[j])<.025f){ok=false;report+="Overlapping hit centers\n";}}
         report+=art.isValid()?"Artwork loaded\n":"Artwork missing: image review incomplete\n";
         report+=art.isValid()?"CERTIFICATION PENDING: manual comparison and physical screen test required\n":"CERTIFICATION BLOCKED: no embedded or installed Metal artwork\n";
@@ -203,7 +226,7 @@ public:
         juce::Path mark;mark.startNewSubPath(62,27);mark.lineTo(49,40);mark.lineTo(62,53);mark.lineTo(68,47);mark.lineTo(57,36);mark.lineTo(62,31);mark.startNewSubPath(66,30);mark.lineTo(75,40);mark.lineTo(69,46);g.setColour(copper);g.strokePath(mark,juce::PathStrokeType(2.6f));text(g,"LA BATTERIE",98,15,235,34,29,ink,true);text(g,"LIBERTY MUSIC SOFTWARE",98,48,235,17,12,copper,true);
         box(g,359,18,186,45);text(g,"EXPANSION",397,20,140,16,10,muted,true);text(g,"Metal Factory",397,35,140,24,15,ink,true);
         box(g,554,18,205,45);text(g,tr("CONFIGURATION","CONFIGURATION"),594,20,155,16,10,muted,true);text(g,tr("Session native","Native session"),594,35,155,24,15,ink,true);
-        box(g,1162,18,265,44);text(g,"TEMPO",1174,22,75,14,10,muted,true);text(g,"— BPM",1174,38,75,18,12,muted);line(g,1250,25,1250,53);text(g,"MIDI",1260,22,73,14,10,muted,true);text(g,flashTicks?juce::String("NOTE ")+juce::String(lastFlash+1):tr("VEILLE","IDLE"),1260,38,78,18,12,copper,true);line(g,1340,25,1340,53);text(g,"CPU —",1350,27,70,25,12,muted);text(g,"MASTER",1500,22,63,17,11,muted,true);
+        box(g,1162,18,265,44);text(g,"TEMPO",1174,22,75,14,10,muted,true);text(g,"- BPM",1174,38,75,18,12,muted);line(g,1250,25,1250,53);text(g,"MIDI",1260,22,73,14,10,muted,true);text(g,flashTicks?juce::String("NOTE ")+juce::String(lastFlash+1):tr("VEILLE","IDLE"),1260,38,78,18,12,copper,true);line(g,1340,25,1340,53);text(g,"CPU -",1350,27,70,25,12,muted);text(g,"MASTER",1500,22,63,17,11,muted,true);
         g.setColour(copper);g.fillRect(40+navOffset(page),131,navWidth(page),2);
         text(g,tr("OBSIDIAN / PLAYER","OBSIDIAN / PLAYER"),1450,90,160,32,11,copper,true,juce::Justification::centredRight);
         text(g,juce::String(page+1).paddedLeft('0',2)+"  /  "+tr("ESPACE DE TRAVAIL","WORKSPACE"),40,149,900,20,12,copper,true);
@@ -308,7 +331,7 @@ private:
         text(g,fxName(currentFx),1300,336,295,38,26,ink,true);text(g,tr("Module inactif — DSP à venir","Inactive module — DSP pending"),1300,378,295,30,14,muted);
         const char* fr[4][4]={{"Graves","Médiums","Fréq. médium","Aigus"},{"Seuil","Ratio","Attaque","Relâchement"},{"Drive","Tonalité","Mélange","Sortie"},{"Taille","Décroissance","Pré-délai","Mélange"}};
         const char* en[4][4]={{"Low","Mid","Mid frequency","High"},{"Threshold","Ratio","Attack","Release"},{"Drive","Tone","Mix","Output"},{"Size","Decay","Pre-delay","Mix"}};
-        for(int j=0;j<4;++j){int x=1300+(j%2)*151,y=417+(j/2)*112;box(g,x,y,142,104,bg);text(g,tr(fr[currentFx][j],en[currentFx][j]),x+8,y+11,126,28,14,muted,false,juce::Justification::centred);text(g,"—",x+8,y+52,126,25,20,muted,false,juce::Justification::centred);}
+        for(int j=0;j<4;++j){int x=1300+(j%2)*151,y=417+(j/2)*112;box(g,x,y,142,104,bg);text(g,tr(fr[currentFx][j],en[currentFx][j]),x+8,y+11,126,28,14,muted,false,juce::Justification::centred);text(g,"-",x+8,y+52,126,25,20,muted,false,juce::Justification::centred);}
         text(g,tr("Aucun réglage audio disponible","No audio adjustment available"),1300,650,295,30,13,muted);
     }
     juce::String fxName(int i)const{const char* f[]={"Égaliseur","Compression","Saturation","Ambiance"};const char* e[]={"Equalizer","Compression","Saturation","Ambience"};return tr(f[i],e[i]);}
@@ -328,9 +351,10 @@ private:
     }
     void paintPerformance(juce::Graphics& g){box(g,40,262,1181,615);box(g,1237,262,375,615);text(g,tr("Matrice de frappe","Pad matrix"),60,284,1000,40,24,ink,true);text(g,tr("ASSIGNATION","ASSIGNMENT"),1257,278,330,25,13,copper,true);text(g,display(selected),1257,305,330,38,26,ink,true);text(g,juce::String(notes[selected])+" MIDI",1257,357,330,55,42,copper,true);text(g,tr("Vélocité du test","Test velocity"),1257,512,330,25,15,muted);text(g,tr("Note MIDI","MIDI note"),1257,415,330,25,14,muted);box(g,1257,447,330,36,bg);text(g,juce::String(notes[selected])+tr(" / Assignation fixe"," / Fixed assignment"),1270,450,304,29,14,ink);text(g,tr("DERNIÈRE FRAPPE","LAST HIT"),1257,810,330,25,12,muted,true);if(lastFlash>=0)text(g,display(lastFlash),1257,837,330,25,16,copper,true);}
     void refresh(){
-        for(auto* c:getChildren())if(c!=&language)c->setVisible(false);
+        // JUCE owns the corner resizer. Navigation must never hide it.
+        for(auto* c:getChildren())if(c!=&language && c!=resizableCorner.get())c->setVisible(false);
         for(int i=0;i<9;++i){setButton(nav[i],u(english?enTabs[i]:tabs[i]),i==page);show(nav[i],40+navOffset(i),83,navWidth(i),48);}
-        show(master,1445,14,53,54);show(settings,1568,18,53,45);language.setBounds(r(1400,66,180,35));
+        show(master,1445,14,53,54);show(settings,1568,18,53,45);settings.setTooltip(tr("Langue : français / anglais","Language: French / English"));language.setBounds(r(1400,66,180,35));
         for(int i=0;i<slots;++i){setButton(pads[i],display(i)+"  /  "+juce::String(notes[i]),i==selected);setButton(hits[i],juce::String(i+1).paddedLeft('0',2),i==selected);hits[i].setTooltip(display(i));}
         if(page==0||page==8){setButton(explore,tr("Explorer le kit","Explore kit"),true);show(explore,88,552,168,37);setButton(loadArt,tr("Installer le visuel Metal","Install Metal artwork"));show(loadArt,1218,468,365,38);}
         if(page==1){setButton(markers,tr("Repères","Markers"),showMarkers);show(markers,1388,164,88,33);setButton(library,tr("Bibliothèque","Library"));show(library,1484,164,128,33);
@@ -341,12 +365,14 @@ private:
         }
         if(page==2){for(int i=0;i<16;++i)show(pads[i],49,310+i*34,220,30);for(int i=0;i<4;++i)show(demo[i],370+i*240,596,90,75);for(int i=0;i<3;++i)show(demo[i+4],433+i*320,766,90,78);
             faders[selected].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(faders[selected],1350,398,95,72);pans[selected].setSliderStyle(juce::Slider::LinearHorizontal);show(pans[selected],1338,550,245,36);show(mutes[selected],1338,685,117,36);show(solos[selected],1465,685,117,36);}
-        if(page==3){setButton(bankButton,bank?"01 – 08":"09 – 16");show(bankButton,1460,268,138,30);for(int j=0;j<8;++j){int i=j+bank*8,x=51+j*174;pans[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(pans[i],x+48,366,70,48);show(mutes[i],x+9,446,70,26);show(solos[i],x+84,446,70,26);faders[i].setSliderStyle(juce::Slider::LinearVertical);show(faders[i],x+13,487,100,317);}show(bus,1455,487,100,317);}
+        if(page==3){setButton(bankButton,bank?"01 - 08":"09 - 16");show(bankButton,1460,268,138,30);for(int j=0;j<8;++j){int i=j+bank*8,x=51+j*174;pans[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(pans[i],x+48,366,70,48);show(mutes[i],x+9,446,70,26);show(solos[i],x+84,446,70,26);faders[i].setSliderStyle(juce::Slider::LinearVertical);show(faders[i],x+13,487,100,317);}show(bus,1455,487,100,317);}
         if(page==4){for(int i=0;i<4;++i){setButton(fx[i],fxName(i),currentFx==i);show(fx[i],58,358+i*57,248,49);}}
         if(page==5){for(int i=0;i<4;++i){setButton(grooves[i],grooveNames[i],currentGroove==i);show(grooves[i],53,416+i*62,254,54);}for(int i=0;i<80;++i){steps[i].getProperties().set("stepActive",pattern[currentGroove][i]);setButton(steps[i],"",pattern[currentGroove][i]);show(steps[i],482+(i%16)*51,385+(i/16)*64,47,57);}setButton(addSection,tr("Ajouter au morceau","Add to song"),true);show(addSection,1345,806,248,40);}
         if(page==6){int start=1;for(int i=0;i<(int)song.size();++i){auto n=song[i];setButton(sections[i],juce::String(i+1).paddedLeft('0',2)+"   "+grooveNames[n]+"     |     "+juce::String(start).paddedLeft('0',2)+"     /     "+juce::String(bars[n]).paddedLeft('0',2),i==section);show(sections[i],58,544+i*23,1145,21);start+=bars[n];}setButton(leftSection,"<");setButton(rightSection,">");setButton(removeSection,tr("Supprimer","Remove"));show(leftSection,1257,536,100,35);show(rightSection,1365,536,100,35);show(removeSection,1473,536,118,35);setButton(addSection,tr("Ajouter la section","Add section"),true);show(addSection,1257,806,334,40);}
         if(page==7){for(int i=0;i<16;++i)show(pads[i],58+(i%4)*289,354+(i/4)*119,280,110);show(velocity,1257,546,330,36);}
         
-        if(language.isVisible())language.toFront(false);repaint();
+        if(language.isVisible())language.toFront(false);
+        if(resizableCorner!=nullptr){resizableCorner->setVisible(true);resizableCorner->toFront(false);}
+        repaint();
     }
 };
