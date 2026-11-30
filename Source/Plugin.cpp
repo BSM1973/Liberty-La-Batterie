@@ -23,10 +23,12 @@
 #endif
 #include <windows.h>
 #endif
-#if defined(LB_VISUAL_AUDIT) && JUCE_MAC
-#include <time.h>
+#if JUCE_MAC
 #include <pthread.h>
 #include <pthread/qos.h>
+#endif
+#if defined(LB_VISUAL_AUDIT) && JUCE_MAC
+#include <time.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
@@ -80,9 +82,21 @@ public:
     struct alignas(64) StreamPage{
         // 0 free, 1 requested, 2 filling, 3 ready. Only audio thread releases ready pages.
         std::atomic<int> state{0};
+        // Priority may be inspected before ownership is acquired; all other metadata requires ownership.
+        std::atomic<std::uint64_t> deadline{0};
         std::uint64_t generation=0,bankEpoch=0;int base=0,validFrames=0,streamId=-1;
         juce::AudioBuffer<float> pcm{2,pageFrames+1};
     };
+    static int earliestRequest(const StreamPage* pages,int count) noexcept{
+        int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
+        for(int i=0;i<count;++i)if(pages[i].state.load(std::memory_order_acquire)==1){
+            const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
+            if(best<0||deadline<due){best=i;due=deadline;}
+        }
+        return best;
+    }
+    std::atomic<std::uint64_t> maxPageReadNs{0},expiredPageCompletions{0},pageReadFailures{0},missQueued{0},missFilling{0},missInvalid{0},missAbsent{0};
+    std::atomic<int> workerPriorityResult{-1};
     std::atomic<std::uint64_t> streamUnderruns{0},streamReads{0},streamReadBytes{0},callbackBlocks{0},callbackNanos{0},peakCallbackNanos{0},diskReadNanos{0},residentPcmBytes{0};
     std::atomic<int> streamedSamples{0};
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
@@ -245,7 +259,7 @@ public:
                     }
                 }
                 if(ready){if(v.missing){v.fade=0.f;v.missing=false;}if(v.fade<1.f)v.fade=juce::jmin(1.f,v.fade+1.f/64.f);v.lastL=l;v.lastR=r;l*=v.fade;r*=v.fade;}
-                else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else streamUnderruns.fetch_add(1,std::memory_order_relaxed);v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
+                else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else {streamUnderruns.fetch_add(1,std::memory_order_relaxed);classifyMissingPage(voiceIndex,(a/pageFrames)*pageFrames);}v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
                 outL[t]+=l*left;outR[t]+=r*right;v.pos+=step;
             }
         }
@@ -283,6 +297,7 @@ public:
         const auto renderStart=std::chrono::steady_clock::now();
 #endif
         render(b,cursor,b.getNumSamples());b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+        audioFrameClock+=(std::uint64_t)b.getNumSamples();publishedAudioFrame.store(audioFrameClock,std::memory_order_relaxed);
         const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();callbackBlocks.fetch_add(1,std::memory_order_relaxed);callbackNanos.fetch_add(ns,std::memory_order_relaxed);auto peak=peakCallbackNanos.load(std::memory_order_relaxed);if(ns>peak)peakCallbackNanos.store(ns,std::memory_order_relaxed);if(!isNonRealtime()&&ns>double(b.getNumSamples())*1.0e9/rate){
             deadlineMisses.fetch_add(1,std::memory_order_relaxed);deadlineWallNs.fetch_add(ns,std::memory_order_relaxed);
 #if defined(LB_VISUAL_AUDIT)
@@ -385,6 +400,17 @@ private:
             if(valid&&!strictVelocity)for(size_t k=0;k<mins.size();++k)layers[k].minimumVelocity=mins[k];
         }pendingEdits={};
     }
+    void classifyMissingPage(int voiceIndex,int base) noexcept{
+        int state=0;
+        if(cacheAvailable.load(std::memory_order_acquire))for(int k=0;k<pagesPerVoice;++k){
+            const auto& page=streamPages[voiceIndex*pagesPerVoice+k];
+            const int candidate=page.state.load(std::memory_order_acquire);
+            if(candidate!=0&&page.generation==generations[voiceIndex]&&page.base==base){state=candidate;break;}
+        }
+        // Ready may mean the worker completed immediately after the render lookup.
+        auto* counter=state==1?&missQueued:state==2?&missFilling:state==3?&missInvalid:&missAbsent;
+        counter->fetch_add(1,std::memory_order_relaxed);
+    }
     void ensurePages(Voice& voice,int voiceIndex,const Sample& sample,int position){
         const int base=juce::jmax(attackFrames,(position/pageFrames)*pageFrames);
         if(voice.queuedBase!=base)voice.queuedBase=requestPages(voiceIndex,sample,position)?base:-1;
@@ -392,7 +418,7 @@ private:
     bool requestPages(int voiceIndex,const Sample& sample,int position){
         if(!cacheAvailable.load(std::memory_order_acquire))return false;
         const int first=juce::jmax(attackFrames,(position/pageFrames)*pageFrames);
-        const int horizon=sample.rate>=96000?6:4;
+        const int horizon=pagesPerVoice;
         unsigned present=0;std::array<StreamPage*,pagesPerVoice> available{};int freeCount=0;
         const auto generation=generations[voiceIndex];
         for(int k=0;k<pagesPerVoice;++k){
@@ -422,11 +448,19 @@ private:
             auto* free=available[used++];
             free->generation=generation;free->bankEpoch=epoch;
             free->base=target;free->validFrames=0;free->streamId=sample.streamId;
+            const auto remaining=juce::jmax(0,target-position);
+            free->deadline.store(audioFrameClock+(std::uint64_t)(double(remaining)*rate/sample.rate),std::memory_order_relaxed);
             free->state.store(1,std::memory_order_release);
         }
         return complete;
     }
     void streamLoop(){
+#if JUCE_MAC
+        // Non-realtime I/O worker: avoid background QoS throttling, never use a realtime policy for disk I/O.
+        workerPriorityResult.store(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0));
+#else
+        workerPriorityResult.store(0);
+#endif
         struct DecodedPage{juce::File file;int base=-1,valid=0;std::uint64_t used=0;juce::AudioBuffer<float> pcm{2,pageFrames+1};};
         auto decoded=std::make_unique<std::array<DecodedPage,128>>();
         std::uint64_t decodeClock=0;
@@ -434,12 +468,11 @@ private:
         auto readers=std::make_unique<ReaderCache>();
         std::shared_ptr<const StreamCatalog> catalog;
         while(!stopStream.load(std::memory_order_acquire)){
-            bool work=false;
-            if(cacheAvailable.load(std::memory_order_acquire))for(int i=0;i<voiceCount*pagesPerVoice;++i){
+            const int i=cacheAvailable.load(std::memory_order_acquire)?earliestRequest(streamPages.get(),voiceCount*pagesPerVoice):-1;
+            if(i<0){juce::Thread::sleep(1);continue;}
+            {
                 auto& page=streamPages[i];
-                if(page.state.load(std::memory_order_acquire)!=1)continue;
                 int requested=1;if(!page.state.compare_exchange_strong(requested,2,std::memory_order_acq_rel))continue;
-                work=true;
                 // Exclusive ownership while state == 2. Never inspect voices or acquire callback lock.
                 const auto epoch=bankGeneration.load(std::memory_order_acquire);
                 if(page.bankEpoch!=epoch){page.validFrames=0;page.state.store(3,std::memory_order_release);continue;}
@@ -474,11 +507,14 @@ private:
                             }
                         }
                     }catch(...){}
-                    diskReadNanos.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count(),std::memory_order_relaxed);
+                    const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();
+                    diskReadNanos.fetch_add(ns,std::memory_order_relaxed);
+                    if(ns>maxPageReadNs.load(std::memory_order_relaxed))maxPageReadNs.store(ns,std::memory_order_relaxed);
                 }
+                if(valid<=0)pageReadFailures.fetch_add(1,std::memory_order_relaxed);
+                else if(publishedAudioFrame.load(std::memory_order_relaxed)>page.deadline.load(std::memory_order_relaxed))expiredPageCompletions.fetch_add(1,std::memory_order_relaxed);
                 page.validFrames=valid;page.state.store(3,std::memory_order_release);
             }
-            if(!work)juce::Thread::sleep(1);
         }
     }
     static constexpr std::uint64_t memoryLimit=512ull*1024ull*1024ull;
@@ -683,6 +719,8 @@ private:
         if(remember){auto pref=sourcePreference();if(pref.getParentDirectory().createDirectory().wasOk())pref.replaceWithText(source.getFullPathName());}
         return count;
     }
+    std::uint64_t audioFrameClock=0;
+    std::atomic<std::uint64_t> publishedAudioFrame{0};
     std::array<Voice,voiceCount> voices{}; size_t nextVoice=0;double rate=44100;
     std::atomic<float>* master=nullptr;
     std::array<std::atomic<float>*,slots> gain{},pan{},mute{},solo{};
@@ -714,6 +752,15 @@ static bool auditAudio(const juce::File& out){
             if(actual[0]!=expected[0]||actual[(size_t)count+1]!=expected[(size_t)count+1])equal=false;
         }
         check(equal,"independent contiguous mix reference, unaligned buffers and tails");
+    }
+    {
+        auto pages=std::make_unique<Processor::StreamPage[]>(5);
+        for(int i=0;i<5;++i){pages[i].deadline.store((std::uint64_t)(100+i*100));pages[i].state.store(1);}
+        pages[0].state.store(3);pages[1].state.store(2);pages[4].deadline.store(50);
+        bool ordered=Processor::earliestRequest(pages.get(),5)==4;
+        pages[4].state.store(0);ordered=ordered&&Processor::earliestRequest(pages.get(),5)==2;
+        pages[2].state.store(0);pages[3].state.store(0);ordered=ordered&&Processor::earliestRequest(pages.get(),5)==-1;
+        check(ordered,"earliest-deadline scheduler ignores free, filling and ready pages");
     }
     auto root=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("lb-audio-audit","",false);
     if(root.createDirectory().failed()){out.getChildFile("audio-audit.txt").replaceWithText("FAIL temporary directory");return false;}
@@ -980,6 +1027,7 @@ static bool auditAudio(const juce::File& out){
                 report+="OS process I/O counters (not physical SSD throughput): read bytes="+juce::String((juce::int64)(finishResources.ioReadBytes-startResources.ioReadBytes))+" write bytes="+juce::String((juce::int64)(finishResources.ioWriteBytes-startResources.ioWriteBytes))+"\n";
             else report+="OS process I/O counters unavailable; decoded PCM counters remain available\n";
             report+="extended metrics: file bytes="+juce::String((juce::int64)disk.sourceFileBytes.load())+" PCM bytes="+juce::String((juce::int64)disk.residentPcmBytes.load())+" reads="+juce::String((juce::int64)disk.streamReads.load())+" decoded bytes="+juce::String((juce::int64)disk.streamReadBytes.load())+" read ns="+juce::String((juce::int64)disk.diskReadNanos.load())+" blocks="+juce::String((juce::int64)blockIndex)+" callback ns="+juce::String((juce::int64)disk.callbackNanos.load())+" peak ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+" vector mixed frames="+juce::String((juce::int64)disk.vectorMixedFrames.load())+"\n";
+            report+="stream scheduler diagnostics: worker priority result="+juce::String(disk.workerPriorityResult.load())+" max page service ns="+juce::String((juce::int64)disk.maxPageReadNs.load())+" expired page completions="+juce::String((juce::int64)disk.expiredPageCompletions.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" missing queued="+juce::String((juce::int64)disk.missQueued.load())+" missing filling="+juce::String((juce::int64)disk.missFilling.load())+" missing ready or raced="+juce::String((juce::int64)disk.missInvalid.load())+" missing absent="+juce::String((juce::int64)disk.missAbsent.load())+"\n";
             report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+" lock wait ns sum="+juce::String((juce::int64)disk.deadlineLockWaitNs.load())+" MIDI phase ns sum="+juce::String((juce::int64)disk.deadlineMidiNs.load())+" render phase ns sum="+juce::String((juce::int64)disk.deadlineRenderNs.load())+"\n";
         }
     }
