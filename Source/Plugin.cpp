@@ -65,7 +65,7 @@ public:
     std::atomic<int> streamedSamples{0};
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
     std::atomic<int> peakVoices{0};
-    std::atomic<std::uint64_t> decodedCacheHits{0},vectorMixedFrames{0},deadlineThreadCpuNs{0},deadlineWallNs{0},deadlineCpuMeasured{0};
+    std::atomic<std::uint64_t> decodedCacheHits{0},vectorMixedFrames{0},deadlineThreadCpuNs{0},deadlineWallNs{0},deadlineCpuMeasured{0},deadlineLockWaitNs{0};
     static constexpr std::uint64_t cacheBytes=std::uint64_t(voiceCount)*pagesPerVoice*(pageFrames+1)*2*sizeof(float);
     static juce::File developmentDirectory(){
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
@@ -243,7 +243,13 @@ public:
         };
         std::uint64_t threadStart=0;const bool threadTiming=readThreadCpu(threadStart);
 #endif
+#if defined(LB_VISUAL_AUDIT)
+        const auto lockStart=std::chrono::steady_clock::now();
+#endif
         const juce::ScopedLock callbackGuard(getCallbackLock());
+#if defined(LB_VISUAL_AUDIT)
+        const auto lockNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-lockStart).count();
+#endif
         juce::ScopedNoDenormals guard; b.clear();
         for(int i=0;i<slots;++i){int v=pending[i].exchange(0);if(v)start(i,v/127.f);}
         int cursor=0;
@@ -251,6 +257,9 @@ public:
         render(b,cursor,b.getNumSamples());b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
         const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();callbackBlocks.fetch_add(1,std::memory_order_relaxed);callbackNanos.fetch_add(ns,std::memory_order_relaxed);auto peak=peakCallbackNanos.load(std::memory_order_relaxed);if(ns>peak)peakCallbackNanos.store(ns,std::memory_order_relaxed);if(!isNonRealtime()&&ns>double(b.getNumSamples())*1.0e9/rate){
             deadlineMisses.fetch_add(1,std::memory_order_relaxed);deadlineWallNs.fetch_add(ns,std::memory_order_relaxed);
+#if defined(LB_VISUAL_AUDIT)
+            deadlineLockWaitNs.fetch_add(lockNs,std::memory_order_relaxed);
+#endif
 #if defined(LB_VISUAL_AUDIT) && JUCE_MAC
             timespec threadEnd{};if(threadTiming&&clock_gettime(CLOCK_THREAD_CPUTIME_ID,&threadEnd)==0){
                 auto cpu=(std::int64_t(threadEnd.tv_sec)-threadStart.tv_sec)*1000000000ll+std::int64_t(threadEnd.tv_nsec)-threadStart.tv_nsec;
@@ -785,7 +794,11 @@ static bool auditAudio(const juce::File& out){
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
-    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&std::string(extended)=="1"){
+    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short")){
+        const bool full=std::string(extended)=="1";
+        const int durationSeconds=full?3600:60;
+        const int minimumBlocks=full?330000:5500;
+        const juce::String mode=full?"60 minute certification":"60 second diagnostic";
         auto dir=root.getChildFile("large-bank");dir.createDirectory();
         const auto source=dir.getChildFile("source.wav");bool created=false;
         {juce::WavAudioFormat fmt;auto stream=std::make_unique<juce::FileOutputStream>(source);if(stream->openedOk()){std::unique_ptr<juce::AudioFormatWriter> writer(fmt.createWriterFor(stream.get(),48000,2u,24,juce::StringPairArray{},0));if(writer){stream.release();juce::AudioBuffer<float> block(2,48000);block.clear();for(int c=0;c<2;++c)for(int n=0;n<48000;++n)block.setSample(c,n,.01f);created=true;for(int n=0;n<30;++n)created=writer->writeFromAudioSampleBuffer(block,0,48000)&&created;}}}
@@ -815,8 +828,8 @@ static bool auditAudio(const juce::File& out){
             const auto startResources=lbAuditProcessMetrics();auto lastResources=startResources;
             std::uint64_t maxObservedRss=startResources.rssBytes;
             auto nextReport=begin+std::chrono::minutes(1);
-            std::cout<<"ENDURANCE START: 60 minutes; mapped takes="<<disk.sampleCount()<<" source bytes="<<disk.sourceFileBytes.load()<<std::endl;
-            while(std::chrono::steady_clock::now()-begin<std::chrono::minutes(60)){
+            std::cout<<"ENDURANCE START: "<<durationSeconds<<" seconds; mapped takes="<<disk.sampleCount()<<" source bytes="<<disk.sourceFileBytes.load()<<std::endl;
+            while(std::chrono::steady_clock::now()-begin<std::chrono::seconds(durationSeconds)){
                 const auto wake=std::chrono::steady_clock::now();
                 const auto late=std::chrono::duration_cast<std::chrono::nanoseconds>(wake-next).count();
                 if(late>10667000){++lateWakeups;peakWakeupNs=juce::jmax(peakWakeupNs,(std::uint64_t)late);}
@@ -824,7 +837,7 @@ static bool auditAudio(const juce::File& out){
                 disk.processBlock(b,midi);bool nonzero=false;
                 const auto misses=disk.deadlineMisses.load();
                 if(misses!=previousMisses){
-                    auto detail=juce::String("ENDURANCE late callback block=")+juce::String((juce::int64)blockIndex)+" wake lateness ns="+juce::String((juce::int64)late)+" cumulative wall ns="+juce::String((juce::int64)disk.deadlineWallNs.load())+" cumulative thread CPU ns="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load());
+                    auto detail=juce::String("ENDURANCE late callback block=")+juce::String((juce::int64)blockIndex)+" wake lateness ns="+juce::String((juce::int64)late)+" cumulative wall ns="+juce::String((juce::int64)disk.deadlineWallNs.load())+" cumulative thread CPU ns="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" cumulative lock wait ns="+juce::String((juce::int64)disk.deadlineLockWaitNs.load());
                     report+=detail+"\n";std::cout<<detail.toStdString()<<std::endl;previousMisses=misses;
                 }
                 for(int c=0;c<2;++c)for(int n=0;n<512;++n){float x=b.getSample(c,n);if(!std::isfinite(x))finite=false;if(std::abs(x)>1.e-9f)nonzero=true;}
@@ -838,7 +851,15 @@ static bool auditAudio(const juce::File& out){
                     report+=line+"\n";std::cout<<line.toStdString()<<std::endl;out.getChildFile("audio-audit-progress.txt").replaceWithText(report);
                     nextReport+=std::chrono::minutes(1);
                 }
-                next+=std::chrono::microseconds(10667);std::this_thread::sleep_until(next);
+                // Strict failure is already irrevocable: preserve evidence and stop rather than waste an hour.
+                if(!finite||!nonzero||disk.streamUnderruns.load()!=0||disk.deadlineMisses.load()!=0){
+                    report+="ENDURANCE ABORTED at block "+juce::String((juce::int64)blockIndex)+" due to strict failure; NOT certified\n";
+                    std::cout<<report.toStdString()<<std::flush;
+                    out.getChildFile("audio-audit-progress.txt").replaceWithText(report);break;
+                }
+                // Calculate absolute sample-clock deadline without rounding accumulation.
+                next=begin+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(double(blockIndex)*512.0/48000.0));
+                std::this_thread::sleep_until(next);
             }
             const auto finishResources=lbAuditProcessMetrics();
 #if JUCE_MAC
@@ -849,7 +870,7 @@ static bool auditAudio(const juce::File& out){
             report+="audit pacing: late wakes beyond one block="+juce::String((juce::int64)lateWakeups)+" peak late wake ns="+juce::String((juce::int64)peakWakeupNs)+"\n";
             const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
             maxObservedRss=juce::jmax(maxObservedRss,finishResources.rssBytes);
-            check(elapsed>=3600.0&&blockIndex>=330000&&finite&&nonzeroBlocks==blockIndex&&disk.streamUnderruns.load()==0&&disk.deadlineMisses.load()==0,"60 minute paced large bank stability, nonzero finite PCM, zero underruns and deadline misses");
+            check(elapsed>=double(durationSeconds)&&blockIndex>=(std::uint64_t)minimumBlocks&&finite&&nonzeroBlocks==blockIndex&&disk.streamUnderruns.load()==0&&disk.deadlineMisses.load()==0,mode+": paced large bank stability, nonzero finite PCM, zero underruns and deadline misses");
             check(startResources.ok&&finishResources.ok,"native process CPU and RSS measurement available");
             const double cpuSeconds=finishResources.cpuSeconds-startResources.cpuSeconds;
             report+="native process resources: wall seconds="+juce::String(elapsed,3)+" CPU seconds="+juce::String(cpuSeconds,3)+" mean CPU percent (one core=100)="+juce::String(100.0*cpuSeconds/elapsed,3)+" initial RSS bytes="+juce::String((juce::int64)startResources.rssBytes)+" sampled peak RSS bytes="+juce::String((juce::int64)maxObservedRss)+" final RSS bytes="+juce::String((juce::int64)finishResources.rssBytes)+" lifetime peak RSS bytes="+juce::String((juce::int64)finishResources.peakRssBytes)+" nonzero blocks="+juce::String((juce::int64)nonzeroBlocks)+"\n";
@@ -857,7 +878,7 @@ static bool auditAudio(const juce::File& out){
                 report+="OS process I/O counters (not physical SSD throughput): read bytes="+juce::String((juce::int64)(finishResources.ioReadBytes-startResources.ioReadBytes))+" write bytes="+juce::String((juce::int64)(finishResources.ioWriteBytes-startResources.ioWriteBytes))+"\n";
             else report+="OS process I/O counters unavailable; decoded PCM counters remain available\n";
             report+="extended metrics: file bytes="+juce::String((juce::int64)disk.sourceFileBytes.load())+" PCM bytes="+juce::String((juce::int64)disk.residentPcmBytes.load())+" reads="+juce::String((juce::int64)disk.streamReads.load())+" decoded bytes="+juce::String((juce::int64)disk.streamReadBytes.load())+" read ns="+juce::String((juce::int64)disk.diskReadNanos.load())+" blocks="+juce::String((juce::int64)blockIndex)+" callback ns="+juce::String((juce::int64)disk.callbackNanos.load())+" peak ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+" vector mixed frames="+juce::String((juce::int64)disk.vectorMixedFrames.load())+"\n";
-            report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+"\n";
+            report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+" lock wait ns sum="+juce::String((juce::int64)disk.deadlineLockWaitNs.load())+"\n";
         }
     }
     root.deleteRecursively();

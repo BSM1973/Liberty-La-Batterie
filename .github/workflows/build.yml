@@ -22,15 +22,15 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.4-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.5-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.4-Windows-x64
+            artifact: La-Batterie-v0.3.5.5-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 35
     env:
-      LB_EXTENDED_AUDIT: '0'
+      LB_EXTENDED_AUDIT: 'short'
     steps:
       - uses: actions/checkout@v4
       - name: Check artwork status
@@ -52,10 +52,10 @@ jobs:
             build/LaBatterie_artefacts/Release/Standalone/
           if-no-files-found: error
 
-      - name: Native audio and visual audit (macOS)
+      - name: Native audio, visual and 60-second diagnostic (macOS)
         if: runner.os == 'macOS'
         run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit visual-audit
-      - name: Native audio and visual audit (Windows)
+      - name: Native audio, visual and 60-second diagnostic (Windows)
         if: runner.os == 'Windows'
         run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit.exe visual-audit
       - name: Upload visual audit
@@ -66,18 +66,51 @@ jobs:
           path: visual-audit/
           if-no-files-found: warn
 
+      - name: Archive exact audit executable for certification
+        shell: bash
+        run: tar -cf audit-runner.tar -C build/LaBatterieVisualAudit_artefacts/Release .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-runner.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  certification:
+    name: Endurance 60 min (${{ matrix.os }})
+    needs: build
+    # Never certify a different binary or launch endurance after a failed fast matrix.
+    if: inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]'))
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-15
+            artifact: La-Batterie-v0.3.5.5-macOS-ARM64
+          - os: windows-2022
+            artifact: La-Batterie-v0.3.5.5-Windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    env:
+      LB_EXTENDED_AUDIT: '1'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
       - name: 60-minute streaming certification (macOS)
-        if: runner.os == 'macOS' && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
-        env:
-          LB_EXTENDED_AUDIT: '1'
-        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit extended-audit
+        if: runner.os == 'macOS'
+        run: ./audit-runner/LaBatterieVisualAudit extended-audit
       - name: 60-minute streaming certification (Windows)
-        if: runner.os == 'Windows' && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
-        env:
-          LB_EXTENDED_AUDIT: '1'
-        run: ./build/LaBatterieVisualAudit_artefacts/Release/LaBatterieVisualAudit.exe extended-audit
+        if: runner.os == 'Windows'
+        run: ./audit-runner/LaBatterieVisualAudit.exe extended-audit
       - name: Upload streaming certification reports
-        if: always() && (inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')))
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}-stream-certification
