@@ -23,6 +23,9 @@
 #include <time.h>
 #include <pthread.h>
 #include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #endif
 
 namespace {
@@ -807,68 +810,79 @@ static bool auditAudio(const juce::File& out){
         check(imported,"generated multi-gigabyte bank >2 GB, 256 takes");
         if(imported){
             disk.prepareToPlay(48000,512);juce::AudioBuffer<float> b(2,512);
-#if JUCE_MAC
-            // Console-only: unlike a DAW, the audit has no host audio thread policy.
-            int previousRelative=0;qos_class_t previousQoS=QOS_CLASS_UNSPECIFIED;
-            const int previousQoSResult=pthread_get_qos_class_np(pthread_self(),&previousQoS,&previousRelative);
-            const int qosResult=pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
-            report+="macOS audit QoS request result="+juce::String(qosResult)+" (0 means accepted)\n";
-            std::cout<<"ENDURANCE audit QoS result="<<qosResult<<std::endl;
-#elif JUCE_WINDOWS
-            const int previousPriority=GetThreadPriority(GetCurrentThread());
-            const bool priorityAccepted=previousPriority!=THREAD_PRIORITY_ERROR_RETURN&&SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST)!=0;
-            report+="Windows audit priority request accepted="+juce::String(priorityAccepted?1:0)+"\n";
-            std::cout<<"ENDURANCE audit priority accepted="<<priorityAccepted<<std::endl;
-#endif
-            // Allocate MIDI storage before the timed loop; do not allocate on every hit.
             juce::MidiBuffer midi;midi.ensureSize(256);
-            auto begin=std::chrono::steady_clock::now(),next=begin;
-            std::uint64_t lateWakeups=0,peakWakeupNs=0,previousMisses=0;
-            std::uint64_t blockIndex=0,nonzeroBlocks=0;bool finite=true;
-            const auto startResources=lbAuditProcessMetrics();auto lastResources=startResources;
+            // Audit-only audio simulation. Disk worker and host/plugin DSP unchanged.
+            // Never perform logging, formatting, file writes, or process-resource queries on this thread.
+            std::atomic<bool> finished{false};
+            std::atomic<std::uint64_t> publishedBlocks{0};
+            std::atomic<int> schedulingResult{-1};
+            std::uint64_t blockIndex=0,nonzeroBlocks=0,lateWakeups=0,peakWakeupNs=0;
+            std::int64_t failedWakeNs=0;
+            bool finite=true,workerException=false;
+            double elapsed=0;
+            const auto startResources=lbAuditProcessMetrics();
             std::uint64_t maxObservedRss=startResources.rssBytes;
-            auto nextReport=begin+std::chrono::minutes(1);
+            auto nextReport=std::chrono::steady_clock::now()+std::chrono::minutes(1);
             std::cout<<"ENDURANCE START: "<<durationSeconds<<" seconds; mapped takes="<<disk.sampleCount()<<" source bytes="<<disk.sourceFileBytes.load()<<std::endl;
-            while(std::chrono::steady_clock::now()-begin<std::chrono::seconds(durationSeconds)){
-                const auto wake=std::chrono::steady_clock::now();
-                const auto late=std::chrono::duration_cast<std::chrono::nanoseconds>(wake-next).count();
-                if(late>10667000){++lateWakeups;peakWakeupNs=juce::jmax(peakWakeupNs,(std::uint64_t)late);}
-                midi.clear();if(blockIndex%48==0)midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);
-                disk.processBlock(b,midi);bool nonzero=false;
-                const auto misses=disk.deadlineMisses.load();
-                if(misses!=previousMisses){
-                    auto detail=juce::String("ENDURANCE late callback block=")+juce::String((juce::int64)blockIndex)+" wake lateness ns="+juce::String((juce::int64)late)+" cumulative wall ns="+juce::String((juce::int64)disk.deadlineWallNs.load())+" cumulative thread CPU ns="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" cumulative lock wait ns="+juce::String((juce::int64)disk.deadlineLockWaitNs.load());
-                    report+=detail+"\n";std::cout<<detail.toStdString()<<std::endl;previousMisses=misses;
-                }
-                for(int c=0;c<2;++c)for(int n=0;n<512;++n){float x=b.getSample(c,n);if(!std::isfinite(x))finite=false;if(std::abs(x)>1.e-9f)nonzero=true;}
-                if(nonzero)++nonzeroBlocks;
-                ++blockIndex;
+            std::thread audio([&]{
+                try{
+#if JUCE_MAC
+                    // Match JUCE 8.0.6 native realtime thread policy: period, computation and constraint
+                    // are Mach ticks; this dedicated audit thread dies after the test.
+                    thread_time_constraint_policy_data_t policy{};
+                    policy.period=(uint32_t)juce::Time::secondsToHighResolutionTicks(512.0/48000.0);
+                    policy.computation=(uint32_t)juce::Time::secondsToHighResolutionTicks(.001);
+                    policy.constraint=(uint32_t)juce::Time::secondsToHighResolutionTicks(.008);
+                    policy.preemptible=true;
+                    const auto result=thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,reinterpret_cast<thread_policy_t>(&policy),THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+                    schedulingResult.store((int)result,std::memory_order_release);
+                    const auto machStart=mach_absolute_time();
+#elif JUCE_WINDOWS
+                    schedulingResult.store(SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST)!=0?0:1,std::memory_order_release);
+#endif
+                    const auto begin=std::chrono::steady_clock::now();
+                    auto next=begin;
+                    while(std::chrono::steady_clock::now()-begin<std::chrono::seconds(durationSeconds)){
+                        const auto wake=std::chrono::steady_clock::now();
+                        const auto late=std::chrono::duration_cast<std::chrono::nanoseconds>(wake-next).count();
+                        if(late>10666667){++lateWakeups;peakWakeupNs=juce::jmax(peakWakeupNs,(std::uint64_t)late);}
+                        midi.clear();if(blockIndex%48==0)midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);
+                        disk.processBlock(b,midi);bool nonzero=false;
+                        for(int c=0;c<2;++c)for(int n=0;n<512;++n){const float x=b.getSample(c,n);if(!std::isfinite(x))finite=false;if(std::abs(x)>1.e-9f)nonzero=true;}
+                        if(nonzero)++nonzeroBlocks;
+                        ++blockIndex;publishedBlocks.store(blockIndex,std::memory_order_relaxed);
+                        // Preserve every strict failure; never reset counters or extend the deadline.
+                        if(!finite||!nonzero||disk.streamUnderruns.load()!=0||disk.deadlineMisses.load()!=0){failedWakeNs=late;break;}
+                        next=begin+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(double(blockIndex)*512.0/48000.0));
+#if JUCE_MAC
+                        // Native absolute deadline; avoid generic sleep_until timer coalescing.
+                        const auto target=machStart+(uint64_t)juce::Time::secondsToHighResolutionTicks(double(blockIndex)*512.0/48000.0);
+                        if(mach_absolute_time()<target)mach_wait_until(target);
+#else
+                        std::this_thread::sleep_until(next);
+#endif
+                    }
+                    elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+                }catch(...){workerException=true;}
+                finished.store(true,std::memory_order_release);
+            });
+            while(!finished.load(std::memory_order_acquire)){
+                juce::Thread::sleep(100);
                 const auto now=std::chrono::steady_clock::now();
                 if(now>=nextReport){
-                    lastResources=lbAuditProcessMetrics();maxObservedRss=juce::jmax(maxObservedRss,lastResources.rssBytes);
-                    auto seconds=std::chrono::duration<double>(now-begin).count();
-                    auto line=juce::String("ENDURANCE progress seconds=")+juce::String(seconds,1)+" blocks="+juce::String((juce::int64)blockIndex)+" rss bytes="+juce::String((juce::int64)lastResources.rssBytes)+" cpu seconds="+juce::String(lastResources.cpuSeconds-startResources.cpuSeconds,3)+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load());
-                    report+=line+"\n";std::cout<<line.toStdString()<<std::endl;out.getChildFile("audio-audit-progress.txt").replaceWithText(report);
-                    nextReport+=std::chrono::minutes(1);
+                    const auto resources=lbAuditProcessMetrics();maxObservedRss=juce::jmax(maxObservedRss,resources.rssBytes);
+                    auto line=juce::String("ENDURANCE progress blocks=")+juce::String((juce::int64)publishedBlocks.load())+" rss bytes="+juce::String((juce::int64)resources.rssBytes)+" cpu seconds="+juce::String(resources.cpuSeconds-startResources.cpuSeconds,3)+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load());
+                    report+=line+"\n";std::cout<<line.toStdString()<<std::endl;out.getChildFile("audio-audit-progress.txt").replaceWithText(report);nextReport+=std::chrono::minutes(1);
                 }
-                // Strict failure is already irrevocable: preserve evidence and stop rather than waste an hour.
-                if(!finite||!nonzero||disk.streamUnderruns.load()!=0||disk.deadlineMisses.load()!=0){
-                    report+="ENDURANCE ABORTED at block "+juce::String((juce::int64)blockIndex)+" due to strict failure; NOT certified\n";
-                    std::cout<<report.toStdString()<<std::flush;
-                    out.getChildFile("audio-audit-progress.txt").replaceWithText(report);break;
-                }
-                // Calculate absolute sample-clock deadline without rounding accumulation.
-                next=begin+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(double(blockIndex)*512.0/48000.0));
-                std::this_thread::sleep_until(next);
             }
+            audio.join();
             const auto finishResources=lbAuditProcessMetrics();
-#if JUCE_MAC
-            if(qosResult==0&&previousQoSResult==0&&previousQoS!=QOS_CLASS_UNSPECIFIED)pthread_set_qos_class_self_np(previousQoS,previousRelative);
-#elif JUCE_WINDOWS
-            if(priorityAccepted)SetThreadPriority(GetCurrentThread(),previousPriority);
-#endif
+            report+="audit scheduling policy result="+juce::String(schedulingResult.load())+" (0 means accepted; macOS time constraint / Windows highest thread priority)\n";
             report+="audit pacing: late wakes beyond one block="+juce::String((juce::int64)lateWakeups)+" peak late wake ns="+juce::String((juce::int64)peakWakeupNs)+"\n";
-            const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+            if(workerException||!finite||nonzeroBlocks!=blockIndex||disk.streamUnderruns.load()!=0||disk.deadlineMisses.load()!=0)
+                report+="ENDURANCE ABORTED at block "+juce::String((juce::int64)blockIndex)+" wake lateness ns="+juce::String((juce::int64)failedWakeNs)+" due to strict failure; NOT certified\n";
+            check(!workerException,"dedicated audio audit thread completed without exception");
+            check(schedulingResult.load()==0,"native audio audit scheduling policy accepted");
             maxObservedRss=juce::jmax(maxObservedRss,finishResources.rssBytes);
             check(elapsed>=double(durationSeconds)&&blockIndex>=(std::uint64_t)minimumBlocks&&finite&&nonzeroBlocks==blockIndex&&disk.streamUnderruns.load()==0&&disk.deadlineMisses.load()==0,mode+": paced large bank stability, nonzero finite PCM, zero underruns and deadline misses");
             check(startResources.ok&&finishResources.ok,"native process CPU and RSS measurement available");
