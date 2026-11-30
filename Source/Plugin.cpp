@@ -102,6 +102,11 @@ public:
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
     std::atomic<int> peakVoices{0};
     std::atomic<std::uint64_t> decodedCacheHits{0},vectorMixedFrames{0},deadlineThreadCpuNs{0},deadlineWallNs{0},deadlineCpuMeasured{0},deadlineLockWaitNs{0},deadlineRenderNs{0},deadlineMidiNs{0};
+#if defined(LB_VISUAL_AUDIT)
+    // Written by the callback only, read by the audit after the audio thread has joined.
+    std::uint64_t auditVoiceVisits=0,auditMixed=0,auditScalar=0,auditRequests=0;
+    std::uint64_t lateVoiceVisits=0,lateMixed=0,lateScalar=0,lateRequests=0,lateMasterNs=0,lateBookkeepingNs=0;
+#endif
     static constexpr std::uint64_t cacheBytes=std::uint64_t(voiceCount)*pagesPerVoice*(pageFrames+1)*2*sizeof(float);
     static juce::File developmentDirectory(){
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
@@ -196,6 +201,9 @@ public:
         std::uint64_t mixedFrames=0;
         for(auto& v:voices){
             if(v.slot<0)continue;
+#if defined(LB_VISUAL_AUDIT)
+            ++auditVoiceVisits;
+#endif
             const auto i=v.slot; const auto& s=*v.sample; const int len=s.totalFrames;const int voiceIndex=(int)(&v-voices.data());
             const bool streamed=s.streamed();
             if(streamed&&!offline)ensurePages(v,voiceIndex,s,(int)v.pos);
@@ -236,6 +244,9 @@ public:
                         mixedFrames+=(std::uint64_t)count;continue;
                     }
                 }
+#if defined(LB_VISUAL_AUDIT)
+                ++auditScalar;
+#endif
                 int z=juce::jmin(a+1,len-1);float frac=(float)(v.pos-a);
                 float l=0.f,r=0.f;bool ready=false;
                 if(z<attackEnd){
@@ -263,10 +274,16 @@ public:
                 outL[t]+=l*left;outR[t]+=r*right;v.pos+=step;
             }
         }
+#if defined(LB_VISUAL_AUDIT)
+        auditMixed+=mixedFrames;
+#endif
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
     }
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
         const auto began=std::chrono::steady_clock::now();
+#if defined(LB_VISUAL_AUDIT)
+        auditVoiceVisits=auditMixed=auditScalar=auditRequests=0;
+#endif
 #if defined(LB_VISUAL_AUDIT) && JUCE_MAC
         timespec threadStart{};const bool threadTiming=clock_gettime(CLOCK_THREAD_CPUTIME_ID,&threadStart)==0;
 #elif defined(LB_VISUAL_AUDIT) && JUCE_WINDOWS
@@ -296,14 +313,24 @@ public:
 #if defined(LB_VISUAL_AUDIT)
         const auto renderStart=std::chrono::steady_clock::now();
 #endif
-        render(b,cursor,b.getNumSamples());b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+        render(b,cursor,b.getNumSamples());
+#if defined(LB_VISUAL_AUDIT)
+        const auto masterStart=std::chrono::steady_clock::now();
+#endif
+        b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+#if defined(LB_VISUAL_AUDIT)
+        const auto bookkeepingStart=std::chrono::steady_clock::now();
+#endif
         audioFrameClock+=(std::uint64_t)b.getNumSamples();publishedAudioFrame.store(audioFrameClock,std::memory_order_relaxed);
         const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();callbackBlocks.fetch_add(1,std::memory_order_relaxed);callbackNanos.fetch_add(ns,std::memory_order_relaxed);auto peak=peakCallbackNanos.load(std::memory_order_relaxed);if(ns>peak)peakCallbackNanos.store(ns,std::memory_order_relaxed);if(!isNonRealtime()&&ns>double(b.getNumSamples())*1.0e9/rate){
             deadlineMisses.fetch_add(1,std::memory_order_relaxed);deadlineWallNs.fetch_add(ns,std::memory_order_relaxed);
 #if defined(LB_VISUAL_AUDIT)
             deadlineLockWaitNs.fetch_add(lockNs,std::memory_order_relaxed);
             deadlineMidiNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(renderStart-midiStart).count(),std::memory_order_relaxed);
-            deadlineRenderNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-renderStart).count(),std::memory_order_relaxed);
+            deadlineRenderNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(masterStart-renderStart).count(),std::memory_order_relaxed);
+            lateMasterNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(bookkeepingStart-masterStart).count();
+            lateBookkeepingNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-bookkeepingStart).count();
+            lateVoiceVisits=auditVoiceVisits;lateMixed=auditMixed;lateScalar=auditScalar;lateRequests=auditRequests;
 #endif
 #if defined(LB_VISUAL_AUDIT) && JUCE_MAC
             timespec threadEnd{};if(threadTiming&&clock_gettime(CLOCK_THREAD_CPUTIME_ID,&threadEnd)==0){
@@ -416,6 +443,9 @@ private:
         if(voice.queuedBase!=base)voice.queuedBase=requestPages(voiceIndex,sample,position)?base:-1;
     }
     bool requestPages(int voiceIndex,const Sample& sample,int position){
+#if defined(LB_VISUAL_AUDIT)
+        ++auditRequests;
+#endif
         if(!cacheAvailable.load(std::memory_order_acquire))return false;
         const int first=juce::jmax(attackFrames,(position/pageFrames)*pageFrames);
         const int horizon=pagesPerVoice;
@@ -929,6 +959,29 @@ static bool auditAudio(const juce::File& out){
             juce::Thread::sleep(6);
         }
         check(isolated&&disk.streamUnderruns.load()==beforeUnderruns,"stream catalog epoch isolates replaced bank including decoded tail");
+        // CPU-only control: same PCM and 64-voice render, with no disk requests.
+        // Throughput here is observational, never a substitute for paced certification.
+        {
+            Processor cpuOnly(dir);cpuOnly.setNonRealtime(true);cpuOnly.prepareToPlay(48000,512);
+            juce::AudioBuffer<float> pcm(2,512);juce::MidiBuffer note;note.ensureSize(1024);
+            bool matches=true;std::uint64_t checkedFrames=0;
+            constexpr int cycle=188,blocks=4096;
+            for(int index=0;index<blocks;++index){
+                note.clear();if(index%cycle==0)for(int v=0;v<64;++v)note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)2),0);
+                cpuOnly.processBlock(pcm,note);
+                const int start=(index%cycle)*512;
+                for(int n=0;n<512;++n){
+                    const int frame=start+n;
+                    const float l=frame<96000?(.2f+(frame%101)*.001f)*(128.f/127.f):0.f;
+                    const float r=frame<96000?(.1f+(frame%79)*.001f)*(128.f/127.f):0.f;
+                    const float actualL=pcm.getSample(0,n),actualR=pcm.getSample(1,n);
+                    if(!std::isfinite(actualL)||!std::isfinite(actualR)||std::abs(actualL-l)>.0002f||std::abs(actualR-r)>.0002f)matches=false;
+                    ++checkedFrames;
+                }
+            }
+            check(matches&&cpuOnly.peakVoices.load()==64&&cpuOnly.streamReads.load()==0&&cpuOnly.vectorMixedFrames.load()>0,"RAM-only 64 voice DSP control against independent PCM reference");
+            report+="RAM control: frames="+juce::String((juce::int64)checkedFrames)+" blocks="+juce::String(blocks)+" cumulative callback ns="+juce::String((juce::int64)cpuOnly.callbackNanos.load())+" peak callback ns="+juce::String((juce::int64)cpuOnly.peakCallbackNanos.load())+" (unpaced; not realtime certification)\n";
+        }
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
@@ -1028,6 +1081,7 @@ static bool auditAudio(const juce::File& out){
             else report+="OS process I/O counters unavailable; decoded PCM counters remain available\n";
             report+="extended metrics: file bytes="+juce::String((juce::int64)disk.sourceFileBytes.load())+" PCM bytes="+juce::String((juce::int64)disk.residentPcmBytes.load())+" reads="+juce::String((juce::int64)disk.streamReads.load())+" decoded bytes="+juce::String((juce::int64)disk.streamReadBytes.load())+" read ns="+juce::String((juce::int64)disk.diskReadNanos.load())+" blocks="+juce::String((juce::int64)blockIndex)+" callback ns="+juce::String((juce::int64)disk.callbackNanos.load())+" peak ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+" vector mixed frames="+juce::String((juce::int64)disk.vectorMixedFrames.load())+"\n";
             report+="stream scheduler diagnostics: worker priority result="+juce::String(disk.workerPriorityResult.load())+" max page service ns="+juce::String((juce::int64)disk.maxPageReadNs.load())+" expired page completions="+juce::String((juce::int64)disk.expiredPageCompletions.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" missing queued="+juce::String((juce::int64)disk.missQueued.load())+" missing filling="+juce::String((juce::int64)disk.missFilling.load())+" missing ready or raced="+juce::String((juce::int64)disk.missInvalid.load())+" missing absent="+juce::String((juce::int64)disk.missAbsent.load())+"\n";
+            report+="late callback workload: voice visits="+juce::String((juce::int64)disk.lateVoiceVisits)+" vector frames="+juce::String((juce::int64)disk.lateMixed)+" scalar frames="+juce::String((juce::int64)disk.lateScalar)+" request scans="+juce::String((juce::int64)disk.lateRequests)+" master and MIDI clear ns="+juce::String((juce::int64)disk.lateMasterNs)+" final bookkeeping ns="+juce::String((juce::int64)disk.lateBookkeepingNs)+"\n";
             report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+" lock wait ns sum="+juce::String((juce::int64)disk.deadlineLockWaitNs.load())+" MIDI phase ns sum="+juce::String((juce::int64)disk.deadlineMidiNs.load())+" render phase ns sum="+juce::String((juce::int64)disk.deadlineRenderNs.load())+"\n";
         }
     }

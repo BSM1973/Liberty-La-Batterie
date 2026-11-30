@@ -1,5 +1,5 @@
 # LA BATTERIE — Liberty Music Software
-v0.3.5.9 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
+v0.3.5.10 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
 
 Native JUCE/C++ instrument: AU and VST3 on macOS ARM64; VST3 on Windows x64; standalone on both. The nine UI reference layouts are the target, not yet reproduced at final fidelity. The approved flame artwork can be embedded at build time as Assets/metal-factory.jpg; the Player also supports a bundled resource Contents/Resources/metal-factory.jpg (AU, VST3 and macOS app), or La Batterie Resources/metal-factory.jpg beside the Windows standalone executable. The legacy local path remains a development fallback. The native visual audit is a separate CI-only executable.
 
@@ -19,3 +19,6 @@ ARM64 unity-rate PCM mixing uses direct NEON FMA with scalar tails; other archit
 Realtime page requests carry only numeric stream ID, bank epoch and page coordinates. Immutable file descriptors are published by the importer and retained by the worker, never copied in the audio callback. New bank isolation test checks the full decoded tail after replacing a bank with requests outstanding. Cache page structures are cache-line aligned. No relaxation of certification criteria.
 
 Disk worker selects queued requests by earliest estimated playback deadline, using atomic priority metadata and the existing CAS page ownership protocol. Lookahead uses all six preallocated pages without increasing cache capacity. macOS disk worker requests non-realtime user-initiated QoS. New audit reports read service peak, overdue completions and page state when a miss is observed. No relaxed certification criteria.
+
+
+v0.3.5.10: diagnostic-only iteration; full 60-minute certification remains REQUIRED and pending. Do not advance to microphones/Bleed on a green short build. The same strict full certification is available via workflow_dispatch extended_audio_audit=true or an explicitly marked certification commit. Adds an independent unpaced RAM-only 64-voice PCM reference and audit-only callback workload counters with separate final-render/master timing. No production DSP/streaming behavior change. No physical Metal certification.

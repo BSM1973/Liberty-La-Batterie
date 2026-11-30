@@ -22,10 +22,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.9-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.10-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.9-Windows-x64
+            artifact: La-Batterie-v0.3.5.10-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -66,6 +66,12 @@ jobs:
           path: visual-audit/
           if-no-files-found: warn
 
+      - name: Record certification state
+        if: always()
+        shell: bash
+        run: |
+          echo '### Streaming certification remains pending' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This build runs the short diagnostic only. Full certification is a separate required milestone and is NOT inferred from a green build.' >> "$GITHUB_STEP_SUMMARY"
       - name: Archive exact audit executable for certification
         shell: bash
         run: tar -cf audit-runner.tar -C build/LaBatterieVisualAudit_artefacts/Release .
@@ -86,9 +92,9 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.9-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.10-macOS-ARM64
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.9-Windows-x64
+            artifact: La-Batterie-v0.3.5.10-Windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     env:
