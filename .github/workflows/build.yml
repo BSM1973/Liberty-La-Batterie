@@ -22,10 +22,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.11-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.12-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.11-Windows-x64
+            artifact: La-Batterie-v0.3.5.12-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -92,9 +92,9 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.11-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.12-macOS-ARM64
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.11-Windows-x64
+            artifact: La-Batterie-v0.3.5.12-Windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     env:

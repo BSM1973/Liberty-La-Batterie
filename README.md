@@ -25,3 +25,6 @@ v0.3.5.10: diagnostic-only iteration; full 60-minute certification remains REQUI
 
 
 v0.3.5.11: validated per-voice ready-page hint and audit-only voice/SIMD-span timing. Short diagnostic only on the unmarked commit. The strict 60-minute certification remains pending. Trace instrumentation adds measurement overhead in the audit executable, not the plugin. No change in sound, disk scheduling, or cache capacity intended.
+
+
+v0.3.5.12: cache per-slot gain and pan coefficients across render segments, invalidate when raw parameter values change; mute/solo remain evaluated per segment. Independent mixer parameter regression checks. Audit-only setup and page lookup timings separate from SIMD. Short diagnostics only; full 60-minute certification remains required and pending.
