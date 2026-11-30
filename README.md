@@ -22,3 +22,6 @@ Disk worker selects queued requests by earliest estimated playback deadline, usi
 
 
 v0.3.5.10: diagnostic-only iteration; full 60-minute certification remains REQUIRED and pending. Do not advance to microphones/Bleed on a green short build. The same strict full certification is available via workflow_dispatch extended_audio_audit=true or an explicitly marked certification commit. Adds an independent unpaced RAM-only 64-voice PCM reference and audit-only callback workload counters with separate final-render/master timing. No production DSP/streaming behavior change. No physical Metal certification.
+
+
+v0.3.5.11: validated per-voice ready-page hint and audit-only voice/SIMD-span timing. Short diagnostic only on the unmarked commit. The strict 60-minute certification remains pending. Trace instrumentation adds measurement overhead in the audit executable, not the plugin. No change in sound, disk scheduling, or cache capacity intended.

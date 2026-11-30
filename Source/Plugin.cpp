@@ -78,7 +78,7 @@ public:
     static constexpr int pageFrames=16384,attackFrames=65536,voiceCount=64,pagesPerVoice=6;
     struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1,totalFrames=0,streamId=-1;juce::File streamFile;float trimGain=1.f;bool fixedVelocity=false;bool streamed()const noexcept{return totalFrames>data.getNumSamples();}};
     struct Layer{int maximumVelocity=127;int minimumVelocity=1;int originalMin=1; std::vector<Sample> takes; size_t next=0,rotation=0;};
-    struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;float fade=1.f,lastL=0.f,lastR=0.f;bool missing=false;int queuedBase=-1;};
+    struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;float fade=1.f,lastL=0.f,lastR=0.f;bool missing=false;int queuedBase=-1,readyPage=-1;};
     struct alignas(64) StreamPage{
         // 0 free, 1 requested, 2 filling, 3 ready. Only audio thread releases ready pages.
         std::atomic<int> state{0};
@@ -106,6 +106,10 @@ public:
     // Written by the callback only, read by the audit after the audio thread has joined.
     std::uint64_t auditVoiceVisits=0,auditMixed=0,auditScalar=0,auditRequests=0;
     std::uint64_t lateVoiceVisits=0,lateMixed=0,lateScalar=0,lateRequests=0,lateMasterNs=0,lateBookkeepingNs=0;
+    bool auditDetailed=false;
+    std::uint64_t auditReadyHits=0,auditReadyScans=0;
+    struct RenderTrace{std::uint64_t voiceNs=0,mixNs=0;int voice=-1,mixVoice=-1,streamId=-1,position=-1,span=0;bool streamed=false;};
+    RenderTrace auditTrace{},lateTrace{};
 #endif
     static constexpr std::uint64_t cacheBytes=std::uint64_t(voiceCount)*pagesPerVoice*(pageFrames+1)*2*sizeof(float);
     static juce::File developmentDirectory(){
@@ -203,6 +207,7 @@ public:
             if(v.slot<0)continue;
 #if defined(LB_VISUAL_AUDIT)
             ++auditVoiceVisits;
+            const auto voiceBegan=auditDetailed?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 #endif
             const auto i=v.slot; const auto& s=*v.sample; const int len=s.totalFrames;const int voiceIndex=(int)(&v-voices.data());
             const bool streamed=s.streamed();
@@ -231,15 +236,23 @@ public:
                         if(base!=cachedBase){
                             cachedBase=base;cachedValid=0;pageL=nullptr;pageR=nullptr;
                             ensurePages(v,voiceIndex,s,a);
-                            for(int k=0;k<pagesPerVoice;++k){auto& page=streamPages[voiceIndex*pagesPerVoice+k];
-                                if(page.state.load(std::memory_order_acquire)==3&&page.generation==generations[voiceIndex]&&page.base==base&&page.validFrames>0){pageL=page.pcm.getReadPointer(0);pageR=page.pcm.getReadPointer(1);cachedValid=page.validFrames;break;}}
+                            if(const auto* page=readyPageFor(v,voiceIndex,base)){pageL=page->pcm.getReadPointer(0);pageR=page->pcm.getReadPointer(1);cachedValid=page->validFrames;}
                         }
                         if(pageL&&a-base<cachedValid){srcL=pageL+a-base;srcR=pageR+a-base;available=juce::jmin(cachedValid,pageFrames)-(a-base);}
                     }
                     const int count=juce::jmin(end-t,juce::jmin(len-a,available));
                     if(count>0){
+#if defined(LB_VISUAL_AUDIT)
+                        const auto mixBegan=auditDetailed?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+#endif
                         mixContiguous(outL+t,srcL,left,count);
                         mixContiguous(outR+t,srcR,right,count);
+#if defined(LB_VISUAL_AUDIT)
+                        if(auditDetailed){
+                            const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-mixBegan).count();
+                            if(ns>auditTrace.mixNs){auditTrace.mixNs=ns;auditTrace.mixVoice=voiceIndex;auditTrace.streamId=s.streamId;auditTrace.position=a;auditTrace.span=count;auditTrace.streamed=a>=attackEnd;}
+                        }
+#endif
                         v.lastL=srcL[count-1];v.lastR=srcR[count-1];v.pos+=count;t+=count-1;
                         mixedFrames+=(std::uint64_t)count;continue;
                     }
@@ -258,11 +271,7 @@ public:
                     if(base!=cachedBase){
                         cachedBase=base;cachedValid=0;pageL=nullptr;pageR=nullptr;
                         ensurePages(v,voiceIndex,s,a);
-                        for(int k=0;k<pagesPerVoice;++k){
-                            auto& page=streamPages[voiceIndex*pagesPerVoice+k];
-                            if(page.state.load(std::memory_order_acquire)!=3||page.generation!=generations[voiceIndex]||page.base!=base||page.validFrames<=0)continue;
-                            pageL=page.pcm.getReadPointer(0);pageR=page.pcm.getReadPointer(1);cachedValid=page.validFrames;break;
-                        }
+                        if(const auto* page=readyPageFor(v,voiceIndex,base)){pageL=page->pcm.getReadPointer(0);pageR=page->pcm.getReadPointer(1);cachedValid=page->validFrames;}
                     }
                     // The ready page remains owned by this voice until requestPages at the next boundary.
                     if(pageL&&z-base<cachedValid){
@@ -273,6 +282,12 @@ public:
                 else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else {streamUnderruns.fetch_add(1,std::memory_order_relaxed);classifyMissingPage(voiceIndex,(a/pageFrames)*pageFrames);}v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
                 outL[t]+=l*left;outR[t]+=r*right;v.pos+=step;
             }
+#if defined(LB_VISUAL_AUDIT)
+            if(auditDetailed){
+                const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-voiceBegan).count();
+                if(ns>auditTrace.voiceNs){auditTrace.voiceNs=ns;auditTrace.voice=voiceIndex;}
+            }
+#endif
         }
 #if defined(LB_VISUAL_AUDIT)
         auditMixed+=mixedFrames;
@@ -282,7 +297,7 @@ public:
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
         const auto began=std::chrono::steady_clock::now();
 #if defined(LB_VISUAL_AUDIT)
-        auditVoiceVisits=auditMixed=auditScalar=auditRequests=0;
+        auditVoiceVisits=auditMixed=auditScalar=auditRequests=0;auditTrace=RenderTrace{};
 #endif
 #if defined(LB_VISUAL_AUDIT) && JUCE_MAC
         timespec threadStart{};const bool threadTiming=clock_gettime(CLOCK_THREAD_CPUTIME_ID,&threadStart)==0;
@@ -330,7 +345,7 @@ public:
             deadlineRenderNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(masterStart-renderStart).count(),std::memory_order_relaxed);
             lateMasterNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(bookkeepingStart-masterStart).count();
             lateBookkeepingNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-bookkeepingStart).count();
-            lateVoiceVisits=auditVoiceVisits;lateMixed=auditMixed;lateScalar=auditScalar;lateRequests=auditRequests;
+            lateVoiceVisits=auditVoiceVisits;lateMixed=auditMixed;lateScalar=auditScalar;lateRequests=auditRequests;lateTrace=auditTrace;
 #endif
 #if defined(LB_VISUAL_AUDIT) && JUCE_MAC
             timespec threadEnd{};if(threadTiming&&clock_gettime(CLOCK_THREAD_CPUTIME_ID,&threadEnd)==0){
@@ -437,6 +452,27 @@ private:
         // Ready may mean the worker completed immediately after the render lookup.
         auto* counter=state==1?&missQueued:state==2?&missFilling:state==3?&missInvalid:&missAbsent;
         counter->fetch_add(1,std::memory_order_relaxed);
+    }
+    const StreamPage* readyPageFor(Voice& voice,int voiceIndex,int base) noexcept{
+        if(!cacheAvailable.load(std::memory_order_acquire)){voice.readyPage=-1;return nullptr;}
+        auto* pages=streamPages.get()+voiceIndex*pagesPerVoice;
+        const auto generation=generations[voiceIndex];
+        auto valid=[&](const StreamPage& page){
+            return page.state.load(std::memory_order_acquire)==3&&page.generation==generation&&page.base==base&&page.validFrames>0;
+        };
+        // Revalidate ownership on every use. Only the audio thread recycles READY pages.
+        if(voice.readyPage>=0&&voice.readyPage<pagesPerVoice&&valid(pages[voice.readyPage])){
+#if defined(LB_VISUAL_AUDIT)
+            ++auditReadyHits;
+#endif
+            return &pages[voice.readyPage];
+        }
+#if defined(LB_VISUAL_AUDIT)
+        ++auditReadyScans;
+#endif
+        voice.readyPage=-1;
+        for(int k=0;k<pagesPerVoice;++k)if(valid(pages[k])){voice.readyPage=k;return &pages[k];}
+        return nullptr;
     }
     void ensurePages(Voice& voice,int voiceIndex,const Sample& sample,int position){
         const int base=juce::jmax(attackFrames,(position/pageFrames)*pageFrames);
@@ -941,6 +977,7 @@ static bool auditAudio(const juce::File& out){
         }
         check(same&&disk.peakVoices.load()==64&&disk.streamUnderruns.load()==0,"64 concurrent streaming voices versus RAM, paced");
         check(disk.vectorMixedFrames.load()>96000,"unity-rate vectorized playback exercised");
+        check(disk.auditReadyHits>0&&disk.auditReadyScans>0,"validated ready-page hint and fallback scan exercised");
         report+="performance metrics: opens="+juce::String((juce::int64)disk.readerOpens.load())+" reuses="+juce::String((juce::int64)disk.readerReuses.load())+" offline pages="+juce::String((juce::int64)disk.offlineReads.load())+" peak voices="+juce::String(disk.peakVoices.load())+" realtime deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" cache bytes="+juce::String((juce::int64)Processor::cacheBytes)+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+"\n";
         // Replace a bank while its previous long voice still has read requests outstanding.
         // Both sources use stream ID zero, but their epochs and PCM differ.
@@ -997,7 +1034,7 @@ static bool auditAudio(const juce::File& out){
         Processor disk(root.getChildFile("empty-large"));const bool imported=created&&disk.importSource(dir,false)==1&&disk.sampleCount()==256&&disk.sourceFileBytes.load()>2000000000ull;
         check(imported,"generated multi-gigabyte bank >2 GB, 256 takes");
         if(imported){
-            disk.prepareToPlay(48000,512);juce::AudioBuffer<float> b(2,512);
+            disk.prepareToPlay(48000,512);disk.auditDetailed=true;juce::AudioBuffer<float> b(2,512);
             juce::MidiBuffer midi;midi.ensureSize(256);
             // Audit-only audio simulation. Disk worker and host/plugin DSP unchanged.
             // Never perform logging, formatting, file writes, or process-resource queries on this thread.
@@ -1082,6 +1119,8 @@ static bool auditAudio(const juce::File& out){
             report+="extended metrics: file bytes="+juce::String((juce::int64)disk.sourceFileBytes.load())+" PCM bytes="+juce::String((juce::int64)disk.residentPcmBytes.load())+" reads="+juce::String((juce::int64)disk.streamReads.load())+" decoded bytes="+juce::String((juce::int64)disk.streamReadBytes.load())+" read ns="+juce::String((juce::int64)disk.diskReadNanos.load())+" blocks="+juce::String((juce::int64)blockIndex)+" callback ns="+juce::String((juce::int64)disk.callbackNanos.load())+" peak ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+" vector mixed frames="+juce::String((juce::int64)disk.vectorMixedFrames.load())+"\n";
             report+="stream scheduler diagnostics: worker priority result="+juce::String(disk.workerPriorityResult.load())+" max page service ns="+juce::String((juce::int64)disk.maxPageReadNs.load())+" expired page completions="+juce::String((juce::int64)disk.expiredPageCompletions.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" missing queued="+juce::String((juce::int64)disk.missQueued.load())+" missing filling="+juce::String((juce::int64)disk.missFilling.load())+" missing ready or raced="+juce::String((juce::int64)disk.missInvalid.load())+" missing absent="+juce::String((juce::int64)disk.missAbsent.load())+"\n";
             report+="late callback workload: voice visits="+juce::String((juce::int64)disk.lateVoiceVisits)+" vector frames="+juce::String((juce::int64)disk.lateMixed)+" scalar frames="+juce::String((juce::int64)disk.lateScalar)+" request scans="+juce::String((juce::int64)disk.lateRequests)+" master and MIDI clear ns="+juce::String((juce::int64)disk.lateMasterNs)+" final bookkeeping ns="+juce::String((juce::int64)disk.lateBookkeepingNs)+"\n";
+            report+="ready-page lookup: hint hits="+juce::String((juce::int64)disk.auditReadyHits)+" scans="+juce::String((juce::int64)disk.auditReadyScans)+"\n";
+            report+="late render trace: slowest voice="+juce::String(disk.lateTrace.voice)+" voice ns="+juce::String((juce::int64)disk.lateTrace.voiceNs)+" slowest mix voice="+juce::String(disk.lateTrace.mixVoice)+" mix ns="+juce::String((juce::int64)disk.lateTrace.mixNs)+" stream ID="+juce::String(disk.lateTrace.streamId)+" source frame="+juce::String(disk.lateTrace.position)+" span="+juce::String(disk.lateTrace.span)+" streamed PCM="+juce::String(disk.lateTrace.streamed?1:0)+"\n";
             report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+" lock wait ns sum="+juce::String((juce::int64)disk.deadlineLockWaitNs.load())+" MIDI phase ns sum="+juce::String((juce::int64)disk.deadlineMidiNs.load())+" render phase ns sum="+juce::String((juce::int64)disk.deadlineRenderNs.load())+"\n";
         }
     }
