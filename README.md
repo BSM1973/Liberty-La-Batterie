@@ -1,5 +1,5 @@
 # LA BATTERIE — Liberty Music Software
-v0.3.5.7 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
+v0.3.5.8 / DISK STREAMING FINAL CERTIFICATION (pending) — development preview. OBSIDIAN physical bundle validation remains pending.
 
 Native JUCE/C++ instrument: AU and VST3 on macOS ARM64; VST3 on Windows x64; standalone on both. The nine UI reference layouts are the target, not yet reproduced at final fidelity. The approved flame artwork can be embedded at build time as Assets/metal-factory.jpg; the Player also supports a bundled resource Contents/Resources/metal-factory.jpg (AU, VST3 and macOS app), or La Batterie Resources/metal-factory.jpg beside the Windows standalone executable. The legacy local path remains a development fallback. The native visual audit is a separate CI-only executable.
 
@@ -15,3 +15,5 @@ CI: short 60-second multi-GB diagnostic on every build, strict stop on first fai
 The short and extended audits now use a dedicated audio simulation thread. macOS requests the native Mach time constraint policy (same timing conversion as JUCE 8.0.6) and native absolute wait; Windows requests highest thread priority. Policy acceptance is required, all resource measurements and report writes occur on the controller thread. Strict wall deadlines and underrun counts are unchanged. The two endurance jobs retain independent results. Not a real hardware or DAW certification.
 
 ARM64 unity-rate PCM mixing uses direct NEON FMA with scalar tails; other architectures keep JUCE vector operations. Per-voice queued lookahead bases avoid repeated request scans, incomplete requests retry, and missing data invalidates the memo. Independent mix reference test includes unaligned buffers and odd tails. Late callback reports now include MIDI and final-render phase timing. No relaxed certification threshold.
+
+Realtime page requests carry only numeric stream ID, bank epoch and page coordinates. Immutable file descriptors are published by the importer and retained by the worker, never copied in the audio callback. New bank isolation test checks the full decoded tail after replacing a bank with requests outstanding. Cache page structures are cache-line aligned. No relaxation of certification criteria.

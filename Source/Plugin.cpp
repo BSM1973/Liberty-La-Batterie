@@ -13,6 +13,7 @@
 #include <chrono>
 #include <limits>
 #include <cstdlib>
+#include <memory>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -73,14 +74,13 @@ public:
         return p;
     }
     static constexpr int pageFrames=16384,attackFrames=65536,voiceCount=64,pagesPerVoice=6;
-    struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1,totalFrames=0;juce::File streamFile;float trimGain=1.f;bool fixedVelocity=false;bool streamed()const noexcept{return totalFrames>data.getNumSamples();}};
+    struct Sample{juce::AudioBuffer<float> data; double rate=44100; int roundRobin=1,totalFrames=0,streamId=-1;juce::File streamFile;float trimGain=1.f;bool fixedVelocity=false;bool streamed()const noexcept{return totalFrames>data.getNumSamples();}};
     struct Layer{int maximumVelocity=127;int minimumVelocity=1;int originalMin=1; std::vector<Sample> takes; size_t next=0,rotation=0;};
     struct Voice{int slot=-1; double pos=0; float velocity=0; const Sample* sample=nullptr;float fade=1.f,lastL=0.f,lastR=0.f;bool missing=false;int queuedBase=-1;};
-    struct StreamPage{
+    struct alignas(64) StreamPage{
         // 0 free, 1 requested, 2 filling, 3 ready. Only audio thread releases ready pages.
         std::atomic<int> state{0};
-        std::uint64_t generation=0,bankEpoch=0;int base=0,validFrames=0,length=0,channels=0;
-        double sampleRate=0;juce::File file;
+        std::uint64_t generation=0,bankEpoch=0;int base=0,validFrames=0,streamId=-1;
         juce::AudioBuffer<float> pcm{2,pageFrames+1};
     };
     std::atomic<std::uint64_t> streamUnderruns{0},streamReads{0},streamReadBytes{0},callbackBlocks{0},callbackNanos{0},peakCallbackNanos{0},diskReadNanos{0},residentPcmBytes{0};
@@ -361,6 +361,10 @@ private:
             const auto* x=page->pcm.getReadPointer(0);const auto* y=page->pcm.getReadPointer(1);l=x[a-base]+(x[z-base]-x[a-base])*frac;r=y[a-base]+(y[z-base]-y[a-base])*frac;return true;
         }catch(...){return false;}
     }
+    struct StreamDescriptor{juce::File file;int length=0,channels=0;double rate=0;};
+    struct StreamCatalog{std::uint64_t epoch=0;std::vector<StreamDescriptor> entries;};
+    // Published only by importer, consumed only by disk worker. Audio thread uses numeric IDs.
+    std::shared_ptr<const StreamCatalog> streamCatalog;
     std::atomic<std::uint64_t> bankGeneration{0};
     juce::String activeSource;
     juce::ValueTree pendingEdits;
@@ -417,8 +421,7 @@ private:
             if(used>=freeCount){complete=false;continue;}
             auto* free=available[used++];
             free->generation=generation;free->bankEpoch=epoch;
-            free->base=target;free->validFrames=0;free->file=sample.streamFile;
-            free->length=sample.totalFrames;free->channels=sample.data.getNumChannels();free->sampleRate=sample.rate;
+            free->base=target;free->validFrames=0;free->streamId=sample.streamId;
             free->state.store(1,std::memory_order_release);
         }
         return complete;
@@ -428,9 +431,9 @@ private:
         auto decoded=std::make_unique<std::array<DecodedPage,128>>();
         std::uint64_t decodeClock=0;
         auto invalidate=[&]{for(auto& item:*decoded){item.valid=0;item.used=0;}};
-        auto readers=std::make_unique<ReaderCache>();auto seenBank=bankGeneration.load();
+        auto readers=std::make_unique<ReaderCache>();
+        std::shared_ptr<const StreamCatalog> catalog;
         while(!stopStream.load(std::memory_order_acquire)){
-            if(seenBank!=bankGeneration.load()){seenBank=bankGeneration.load();readers=std::make_unique<ReaderCache>();invalidate();}
             bool work=false;
             if(cacheAvailable.load(std::memory_order_acquire))for(int i=0;i<voiceCount*pagesPerVoice;++i){
                 auto& page=streamPages[i];
@@ -440,8 +443,16 @@ private:
                 // Exclusive ownership while state == 2. Never inspect voices or acquire callback lock.
                 const auto epoch=bankGeneration.load(std::memory_order_acquire);
                 if(page.bankEpoch!=epoch){page.validFrames=0;page.state.store(3,std::memory_order_release);continue;}
-                if(seenBank!=epoch){seenBank=epoch;readers=std::make_unique<ReaderCache>();invalidate();}
-                const auto& file=page.file;const int length=page.length,channels=page.channels;const double sampleRate=page.sampleRate;
+                if(!catalog||catalog->epoch!=epoch){
+                    catalog=std::atomic_load_explicit(&streamCatalog,std::memory_order_acquire);
+                    readers=std::make_unique<ReaderCache>();invalidate();
+                }
+                if(!catalog||catalog->epoch!=page.bankEpoch||page.streamId<0||(size_t)page.streamId>=catalog->entries.size()){
+                    page.validFrames=0;page.state.store(3,std::memory_order_release);continue;
+                }
+                // Snapshot retains old immutable paths until in-flight decoding is finished.
+                const auto& descriptor=catalog->entries[(size_t)page.streamId];
+                const auto& file=descriptor.file;const int length=descriptor.length,channels=descriptor.channels;const double sampleRate=descriptor.rate;
                 int valid=0;
                 if(file!=juce::File{}&&page.base<length){
                     const auto began=std::chrono::steady_clock::now();
@@ -645,10 +656,23 @@ private:
         }
         if(count==0)return 0; // Existing bank stays intact.
         auto newCache=streamCount>0&&!cacheAvailable.load()?std::make_unique<StreamPage[]>(voiceCount*pagesPerVoice):nullptr;
+        // Build and allocate catalog outside callback lock; IDs are stable for this bank epoch.
+        auto nextCatalog=std::make_shared<StreamCatalog>();
+        nextCatalog->entries.reserve((size_t)streamCount);
+        for(auto& layers:incoming)for(auto& layer:layers)for(auto& sample:layer.takes)if(sample.streamed()){
+            sample.streamId=(int)nextCatalog->entries.size();
+            nextCatalog->entries.push_back({sample.streamFile,sample.totalFrames,sample.data.getNumChannels(),sample.rate});
+        }
+        // Keep displaced catalog/cache alive until the importer has released the callback lock.
+        std::shared_ptr<const StreamCatalog> oldCatalog;
+        std::unique_ptr<OfflineCache> oldOffline;
         {
             // Only the pointer/container swap and voice reset are locked. Old PCM is destroyed outside the lock.
             const juce::ScopedLock lock(getCallbackLock());
-            resetVoices();offlineCache.reset();bankGeneration.fetch_add(1);
+            resetVoices();oldOffline=std::move(offlineCache);
+            nextCatalog->epoch=bankGeneration.load(std::memory_order_relaxed)+1;
+            oldCatalog=std::atomic_exchange_explicit(&streamCatalog,std::shared_ptr<const StreamCatalog>(nextCatalog),std::memory_order_acq_rel);
+            bankGeneration.store(nextCatalog->epoch,std::memory_order_release);
             for(auto& p:pending)p.store(0);
             lastHit.store(-1);nextVoice=0;
             bank.swap(incoming);residentBytes=bytesUsed;strictVelocity=sfz;activeSource=source.getFullPathName();
@@ -841,6 +865,23 @@ static bool auditAudio(const juce::File& out){
         check(same&&disk.peakVoices.load()==64&&disk.streamUnderruns.load()==0,"64 concurrent streaming voices versus RAM, paced");
         check(disk.vectorMixedFrames.load()>96000,"unity-rate vectorized playback exercised");
         report+="performance metrics: opens="+juce::String((juce::int64)disk.readerOpens.load())+" reuses="+juce::String((juce::int64)disk.readerReuses.load())+" offline pages="+juce::String((juce::int64)disk.offlineReads.load())+" peak voices="+juce::String(disk.peakVoices.load())+" realtime deadline misses="+juce::String((juce::int64)disk.deadlineMisses.load())+" cache bytes="+juce::String((juce::int64)Processor::cacheBytes)+" decoded cache hits="+juce::String((juce::int64)disk.decodedCacheHits.load())+"\n";
+        // Replace a bank while its previous long voice still has read requests outstanding.
+        // Both sources use stream ID zero, but their epochs and PCM differ.
+        auto alternate=root.getChildFile("alternate-stream");alternate.createDirectory();
+        bool alternateWritten=false;
+        {juce::WavAudioFormat fmt;auto stream=std::make_unique<juce::FileOutputStream>(alternate.getChildFile("36.wav"));
+         if(stream->openedOk()){std::unique_ptr<juce::AudioFormatWriter> writer(fmt.createWriterFor(stream.get(),48000,2u,24,juce::StringPairArray{},0));if(writer){stream.release();juce::AudioBuffer<float> data(2,96000);for(int n=0;n<96000;++n){data.setSample(0,n,-.31f);data.setSample(1,n,.17f);}alternateWritten=writer->writeFromAudioSampleBuffer(data,0,96000);}}}
+        disk.prepareToPlay(48000,512);juce::MidiBuffer oldNote;oldNote.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);disk.processBlock(b,oldNote);
+        const auto beforeUnderruns=disk.streamUnderruns.load();
+        const bool switched=alternateWritten&&disk.importSource(alternate,false)==1;
+        bool isolated=switched;
+        for(int pos=0;pos<96000;pos+=512){
+            juce::MidiBuffer note;if(pos==0)note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);
+            disk.processBlock(b,note);
+            for(int n=0;n<512&&pos+n<96000;++n)if(std::abs(b.getSample(0,n)+.31f)>.0001f||std::abs(b.getSample(1,n)-.17f)>.0001f)isolated=false;
+            juce::Thread::sleep(6);
+        }
+        check(isolated&&disk.streamUnderruns.load()==beforeUnderruns,"stream catalog epoch isolates replaced bank including decoded tail");
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
