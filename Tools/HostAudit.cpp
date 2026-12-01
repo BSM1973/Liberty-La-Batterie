@@ -7,6 +7,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <array>
+#if JUCE_MAC
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
+#include <time.h>
+#endif
 
 namespace {
 constexpr int sampleFrames=19, blockSize=64, onset=7;
@@ -145,27 +151,74 @@ bool awaitImportedBank(juce::AudioPluginInstance& p){
     }
 }
 // The first paced take matches the long fixture, but subsequent takes differ.
-bool runPacedControl(juce::AudioPluginInstance& p){
+bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p){
+    int schedulingResult=0,waitErrors=0;
+#if JUCE_MAC
+    thread_time_constraint_policy_data_t policy{};
+    policy.period=(uint32_t)juce::Time::secondsToHighResolutionTicks(double(longBlock)/sampleRate);
+    policy.computation=(uint32_t)juce::Time::secondsToHighResolutionTicks(.001);
+    policy.constraint=(uint32_t)juce::Time::secondsToHighResolutionTicks(.008);
+    policy.preemptible=true;
+    schedulingResult=(int)thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,
+        reinterpret_cast<thread_policy_t>(&policy),THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    auto threadCpu=[](std::uint64_t& ns){
+        timespec t{};
+        if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)!=0)return false;
+        ns=std::uint64_t(t.tv_sec)*1000000000ull+std::uint64_t(t.tv_nsec);return true;
+    };
+#endif
     using Clock=std::chrono::steady_clock;
     const auto period=std::chrono::duration<double>(double(longBlock)/sampleRate);
     const double budgetNs=1.e9*longBlock/sampleRate;
     juce::AudioBuffer<float> audio(2,longBlock);juce::MidiBuffer midi;midi.ensureSize(256);
     int completed=0,misses=0,lateWakes=0,peakVoices=0;
-    double peakNs=0.,peakWakeNs=0.,maxError=0.;bool correct=true;
+    double peakNs=0.,peakWakeNs=0.,maxError=0.,peakEndToEndNs=0.;
+    std::uint64_t peakThreadCpuNs=0,lateThreadCpuNs=0;int cpuMeasurements=0,endToEndMisses=0;
+    bool correct=true;
+#if JUCE_MAC
+    const auto machStart=mach_absolute_time();
+#endif
     const auto start=Clock::now();
+    auto waitUntilBlock=[&](int block){
+#if JUCE_MAC
+        const auto target=machStart+(uint64_t)juce::Time::secondsToHighResolutionTicks(double(block)*longBlock/sampleRate);
+        if(mach_absolute_time()<target&&mach_wait_until(target)!=KERN_SUCCESS)++waitErrors;
+#else
+        std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*block));
+#endif
+    };
     for(int block=0;block<pacedBlocks;++block){
         const auto due=start+std::chrono::duration_cast<Clock::duration>(period*block);
-        std::this_thread::sleep_until(due);
+        waitUntilBlock(block);
         audio.clear();midi.clear();
         if(block%pacedInterval==0)
             midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)pacedVelocity),0);
+#if JUCE_MAC
+        std::uint64_t cpuBefore=0,cpuAfter=0;
+        const bool cpuOK=threadCpu(cpuBefore);
+#endif
         const auto began=Clock::now();
         const double wakeNs=std::chrono::duration<double,std::nano>(began-due).count();
         peakWakeNs=std::max(peakWakeNs,wakeNs);if(wakeNs>budgetNs)++lateWakes;
         // Only the actual hosted production processBlock is measured.
         p.processBlock(audio,midi);
-        const double ns=std::chrono::duration<double,std::nano>(Clock::now()-began).count();
+        const auto ended=Clock::now();
+        const double ns=std::chrono::duration<double,std::nano>(ended-began).count();
+        const double endToEndNs=std::chrono::duration<double,std::nano>(ended-due).count();
+        peakEndToEndNs=std::max(peakEndToEndNs,endToEndNs);if(endToEndNs>budgetNs)++endToEndMisses;
         peakNs=std::max(peakNs,ns);if(ns>budgetNs)++misses;
+#if JUCE_MAC
+        if(cpuOK&&threadCpu(cpuAfter)&&cpuAfter>=cpuBefore){
+            const auto used=cpuAfter-cpuBefore;++cpuMeasurements;
+            peakThreadCpuNs=std::max(peakThreadCpuNs,used);
+            if(ns>budgetNs){
+                lateThreadCpuNs=std::max(lateThreadCpuNs,used);
+                // Emitted outside measured region, after a failed callback only.
+                std::cout<<"HOST CALLBACK OVERRUN: block="<<block<<" wall ns="<<ns
+                    <<" approximate thread CPU ns="<<used<<" wake ns="<<wakeNs<<std::endl;
+            }
+        }
+#endif
         // Independent analytic reference outside the measured region. Precompute
         // periodic sums for fully active voices; a partial tail is handled separately.
         std::array<double,127> left{};std::array<double,89> right{};
@@ -196,16 +249,34 @@ bool runPacedControl(juce::AudioPluginInstance& p){
         }
         // Keep collecting full evidence after timing misses; never mask the result.
     }
-    if(completed==pacedBlocks)
+    if(completed==pacedBlocks){
+        waitUntilBlock(pacedBlocks);
         std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*pacedBlocks));
+    }
     const auto elapsed=std::chrono::duration<double>(Clock::now()-start).count();
     std::cout<<"HOST PACED CONTROL: blocks="<<completed<<" frames="<<std::uint64_t(completed)*longBlock
         <<" wall seconds="<<elapsed<<" expected peak voices="<<peakVoices
         <<" max PCM error="<<maxError<<" callback misses="<<misses
         <<" peak callback ns="<<peakNs<<" late wakes beyond period="<<lateWakes
-        <<" peak wake ns="<<peakWakeNs<<" budget ns="<<budgetNs<<std::endl;
+        <<" peak wake ns="<<peakWakeNs<<" budget ns="<<budgetNs
+        <<" scheduling result="<<schedulingResult<<" native wait errors="<<waitErrors
+        <<" end-to-end misses (observed)="<<endToEndMisses<<" peak end-to-end ns="<<peakEndToEndNs
+        <<" thread CPU measurements="<<cpuMeasurements<<" peak approximate thread CPU ns="<<peakThreadCpuNs
+        <<" peak late approximate thread CPU ns="<<lateThreadCpuNs<<std::endl;
     // Do not infer native device timing from this host-paced synthetic control.
-    return correct&&completed==pacedBlocks&&elapsed>=60.&&peakVoices==63&&misses==0;
+    return correct&&completed==pacedBlocks&&elapsed>=60.&&peakVoices==63&&misses==0
+        &&schedulingResult==0&&waitErrors==0;
+}
+bool runPacedControl(juce::AudioPluginInstance& p){
+    // Plugin creation/preparation stays on the host main thread. Only rendering
+    // and analytical comparison run on the dedicated, short-lived audio thread.
+    bool passed=false;
+    std::thread audio([&]{
+        try{passed=runPacedControlOnAudioThread(p);}
+        catch(...){std::cerr<<"Dedicated host audio thread threw an exception"<<std::endl;}
+    });
+    audio.join();
+    return passed;
 }
 juce::AudioProcessorParameter* kickMute(juce::AudioPluginInstance& p){
     for(auto* param:p.getParameters())if(param->getName(128)=="Grosse caisse Mute")return param;
