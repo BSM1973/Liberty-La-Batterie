@@ -169,7 +169,7 @@ jobs:
           retention-days: 3
 
   host_paced:
-    name: Production wrapper timing (${{ matrix.os }})
+    name: Production wrapper timing (${{ matrix.os }}, ${{ matrix.format }})
     needs: build
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[host-paced]')
     strategy:
@@ -177,13 +177,19 @@ jobs:
       matrix:
         include:
           - os: macos-15
+            format: VST3
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
+          - os: macos-15
+            format: AU
             artifact: La-Batterie-v0.3.5.14-macOS-ARM64
           - os: windows-2022
+            format: VST3
             artifact: La-Batterie-v0.3.5.14-Windows-x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       LB_HOST_PACED: '1'
+      LB_HOST_PACED_SECONDS: ${{ contains(github.event.head_commit.message, '[host-endurance]') && '600' || '60' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -197,27 +203,27 @@ jobs:
           mkdir -p hosted
           tar -xf host-package/host-paced-package.tar -C hosted
       - name: Production VST3 timed PCM (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.format == 'VST3'
         shell: bash
         run: |
           set -o pipefail
           ./hosted/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit "$PWD/hosted/LaBatterie_artefacts/Release/VST3/La Batterie.vst3" 2>&1 | tee host-paced-vst3.txt
       - name: Production VST3 timed PCM (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.format == 'VST3'
         shell: pwsh
         run: |
           & "./hosted/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit.exe" "$PWD/hosted/LaBatterie_artefacts/Release/VST3/La Batterie.vst3" | Tee-Object -FilePath host-paced-vst3.txt
           exit $LASTEXITCODE
       - name: Production AU timed PCM (macOS)
-        if: ${{ !cancelled() && steps.restore.outcome == 'success' && runner.os == 'macOS' }}
-        timeout-minutes: 5
+        if: runner.os == 'macOS' && matrix.format == 'AU'
+        timeout-minutes: 20
         shell: bash
         run: bash Tools/ValidateAudioUnit.sh "hosted/LaBatterie_artefacts/Release/AU/La Batterie.component" "./hosted/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit"
       - name: Upload timed wrapper evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-host-paced-evidence
+          name: ${{ matrix.artifact }}-${{ matrix.format }}-host-paced-evidence
           path: |
             host-paced-vst3.txt
             au-registration.txt

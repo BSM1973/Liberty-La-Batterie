@@ -152,7 +152,9 @@ bool awaitImportedBank(juce::AudioPluginInstance& p){
     }
 }
 // The first paced take matches the long fixture, but subsequent takes differ.
-bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p){
+bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSeconds){
+    if(durationSeconds!=60&&durationSeconds!=600)return false;
+    const int targetBlocks=pacedBlocks*(durationSeconds/60);
     int schedulingResult=0,waitErrors=0;
 #if JUCE_MAC
     thread_time_constraint_policy_data_t policy{};
@@ -188,7 +190,7 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p){
         std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*block));
 #endif
     };
-    for(int block=0;block<pacedBlocks;++block){
+    for(int block=0;block<targetBlocks;++block){
         const auto due=start+std::chrono::duration_cast<Clock::duration>(period*block);
         waitUntilBlock(block);
         audio.clear();midi.clear();
@@ -250,12 +252,12 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p){
         }
         // Keep collecting full evidence after timing misses; never mask the result.
     }
-    if(completed==pacedBlocks){
-        waitUntilBlock(pacedBlocks);
-        std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*pacedBlocks));
+    if(completed==targetBlocks){
+        waitUntilBlock(targetBlocks);
+        std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*targetBlocks));
     }
     const auto elapsed=std::chrono::duration<double>(Clock::now()-start).count();
-    std::cout<<"HOST PACED CONTROL: blocks="<<completed<<" frames="<<std::uint64_t(completed)*longBlock
+    std::cout<<"HOST PACED CONTROL: target seconds="<<durationSeconds<<" blocks="<<completed<<" frames="<<std::uint64_t(completed)*longBlock
         <<" wall seconds="<<elapsed<<" expected peak voices="<<peakVoices
         <<" max PCM error="<<maxError<<" callback misses="<<misses
         <<" peak callback ns="<<peakNs<<" late wakes beyond period="<<lateWakes
@@ -265,15 +267,15 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p){
         <<" thread CPU measurements="<<cpuMeasurements<<" peak approximate thread CPU ns="<<peakThreadCpuNs
         <<" peak late approximate thread CPU ns="<<lateThreadCpuNs<<std::endl;
     // Do not infer native device timing from this host-paced synthetic control.
-    return correct&&completed==pacedBlocks&&elapsed>=60.&&peakVoices==63&&misses==0
+    return correct&&completed==targetBlocks&&elapsed>=double(durationSeconds)&&peakVoices==63&&misses==0
         &&schedulingResult==0&&waitErrors==0;
 }
-bool runPacedControl(juce::AudioPluginInstance& p){
+bool runPacedControl(juce::AudioPluginInstance& p,int durationSeconds){
     // Plugin creation/preparation stays on the host main thread. Only rendering
     // and analytical comparison run on the dedicated, short-lived audio thread.
     bool passed=false;
     std::thread audio([&]{
-        try{passed=runPacedControlOnAudioThread(p);}
+        try{passed=runPacedControlOnAudioThread(p,durationSeconds);}
         catch(...){std::cerr<<"Dedicated host audio thread threw an exception"<<std::endl;}
     });
     audio.join();
@@ -392,7 +394,12 @@ int main(int argc,char** argv){
         }
     }
     if(const auto* paced=std::getenv("LB_HOST_PACED");paced&&juce::String(paced)=="1"){
-        const bool prepared=fixture.enablePaced();
+        const auto* duration=std::getenv("LB_HOST_PACED_SECONDS");
+        const juce::String configured=duration?juce::String(duration):juce::String("60");
+        const bool supportedDuration=configured=="60"||configured=="600";
+        check(supportedDuration,"host timing duration supported (60 or 600 seconds)");
+        const int durationSeconds=supportedDuration?configured.getIntValue():60;
+        const bool prepared=supportedDuration&&fixture.enablePaced();
         check(prepared,"32 distinct streamed takes prepared for production host timing");
         if(prepared){
             auto timed=manager.createPluginInstance(*descriptions[0],sampleRate,longBlock,error);
@@ -400,7 +407,7 @@ int main(int argc,char** argv){
             if(timed){
                 const bool ready=awaitImportedBank(*timed);
                 check(ready,"production host timing bank selected");
-                if(ready)check(runPacedControl(*timed),"60-second hosted production PCM and callback budget (not full realtime certification)");
+                if(ready)check(runPacedControl(*timed,durationSeconds),"hosted production PCM and callback budget (not full realtime certification)");
                 timed->releaseResources();
             }
         }

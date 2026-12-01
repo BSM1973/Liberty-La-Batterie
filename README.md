@@ -55,3 +55,5 @@ On macOS the external host audit also runs against the temporarily registered AU
 External host validation now includes two actual plugin instances importing a distinct synthetic long bank via the normal startup preference, comparing all stereo frames through the streamed tail and checking independent mute automation. It is not a physical-device timing certification.
 
 Opt-in [host-paced] qualification adds a 60-second production AU/VST3 callback timing and complete PCM check with 32 distinct streamed takes and expected peak 63 simultaneous voices. Timing misses fail this diagnostic; strict full certification remains separate and open.
+
+The optional [host-paced] [host-endurance] markers select ten minutes of actual production hosted timing per AU/VST3 format (56250 blocks each). Independent format jobs preserve individual evidence. The 60-second default and strict full-bank certification remain separate.
