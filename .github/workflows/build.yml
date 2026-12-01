@@ -90,18 +90,6 @@ jobs:
         run: |
           & "./build/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit.exe" "$PWD/build/LaBatterie_artefacts/Release/VST3/La Batterie.vst3" | Tee-Object -FilePath host-audit.txt
           exit $LASTEXITCODE
-      - name: Native Audio Unit validation (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
-          ditto "build/LaBatterie_artefacts/Release/AU/La Batterie.component" "$HOME/Library/Audio/Plug-Ins/Components/La Batterie.component"
-          # Ad-hoc signing only the temporary runner copy, not the distribution artifact.
-          codesign --force --sign - "$HOME/Library/Audio/Plug-Ins/Components/La Batterie.component"
-          killall AudioComponentRegistrar 2>/dev/null || true
-          /usr/bin/auval -v aumu Lbat Lbms | tee auval-audit.txt
-          grep -q 'AU VALIDATION SUCCEEDED' auval-audit.txt
       - name: Upload external host evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -109,7 +97,6 @@ jobs:
           name: ${{ matrix.artifact }}-host-audit
           path: |
             host-audit.txt
-            auval-audit.txt
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
@@ -149,6 +136,22 @@ jobs:
           path: audit-runner.tar
           if-no-files-found: error
           retention-days: 3
+
+      # Run AU validation after preserving build/short-test evidence.
+      - name: Native Audio Unit registration and validation (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        shell: bash
+        run: bash Tools/ValidateAudioUnit.sh "build/LaBatterie_artefacts/Release/AU/La Batterie.component"
+      - name: Upload AU registration and validation evidence
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-au-validation
+          path: |
+            au-registration.txt
+            auval-audit.txt
+          if-no-files-found: warn
 
   paired_control:
     name: macOS matched streaming and RAM controls (10 min each)
