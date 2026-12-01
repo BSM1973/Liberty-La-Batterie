@@ -41,3 +41,5 @@ Functional qualification (audit-only, production v0.3.5.14 frozen): 600 seconds 
 Functional audit now uses distinct stereo position-coded waveforms and verifies the exact velocity-layer/round-robin stream ID at every MIDI onset. Production v0.3.5.14 unchanged; strict realtime qualification remains open.
 
 The functional audit also tests 30 sample-rate/buffer combinations through the asynchronous realtime render path against an analytic stereo interpolation reference, including nonzero MIDI onset offsets, partial sample tails and post-tail silence. This is not a wall-clock realtime benchmark.
+
+Functional endurance can additionally exercise 3600 seconds of sample-clock playback (337500 blocks, 172800000 stereo frames), with six resource checkpoints and a final bounded worker drain. It is not a one-hour wall-clock realtime certification; the strict paced certification remains unchanged.

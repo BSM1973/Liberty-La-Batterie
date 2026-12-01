@@ -188,7 +188,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      LB_EXTENDED_AUDIT: 'functional-control'
+      LB_EXTENDED_AUDIT: ${{ contains(github.event.head_commit.message, '[functional-endurance]') && 'functional-control-long' || 'functional-control' }}
     steps:
       - uses: actions/download-artifact@v4
         with:

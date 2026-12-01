@@ -1112,9 +1112,10 @@ static bool auditAudio(const juce::File& out){
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
-    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control"||std::string(extended)=="stream-control"||std::string(extended)=="functional-control")){
+    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control"||std::string(extended)=="stream-control"||std::string(extended)=="functional-control"||std::string(extended)=="functional-control-long")){
         const bool full=std::string(extended)=="1";
-        const bool functional=std::string(extended)=="functional-control";
+        const bool functionalLong=std::string(extended)=="functional-control-long";
+        const bool functional=std::string(extended)=="functional-control"||functionalLong;
         const bool ramControl=std::string(extended)=="ram-control";
         const bool streamControl=std::string(extended)=="stream-control";
         const bool pairedControl=ramControl||streamControl;
@@ -1166,12 +1167,18 @@ static bool auditAudio(const juce::File& out){
             // Waiting for previously issued requests is confined to the audit harness.
             disk.setNonRealtime(false);disk.prepareToPlay(48000,512);
             juce::AudioBuffer<float> pcm(2,512);juce::MidiBuffer note;note.ensureSize(256);
-            constexpr int blocks=56250, sampleLength=30*48000, interval=48;
+            constexpr int sampleLength=30*48000, interval=48, checkpointBlocks=56250;
+            const int blocks=functionalLong?337500:checkpointBlocks;
+            const int virtualSeconds=functionalLong?3600:600;
+            const std::uint64_t expectedFrames=(std::uint64_t)blocks*512ull;
             std::array<bool,256> seen{};
             bool correct=true,drained=true,identityOK=true;std::uint64_t completed=0,checkedFrames=0;
             double maxError=0.;std::uint64_t waitNs=0,peakWaitNs=0;
             const auto start=std::chrono::steady_clock::now();
-            std::cout<<"FUNCTIONAL CONTROL START: 600 seconds of sample-clock PCM, 256 distinct stereo waveforms; not realtime certification"<<std::endl;
+            const auto initialResources=lbAuditProcessMetrics();
+            std::uint64_t sampledPeakRss=initialResources.rssBytes,firstCheckpointRss=0,lastCheckpointRss=0;
+            int resourceCheckpoints=0;bool resourceOK=initialResources.ok;
+            std::cout<<"FUNCTIONAL CONTROL START: "<<virtualSeconds<<" seconds of sample-clock PCM, 256 distinct stereo waveforms; not realtime certification"<<std::endl;
             for(int blockIndex=0;blockIndex<blocks;++blockIndex){
                 const auto waitStart=std::chrono::steady_clock::now();
                 if(!disk.auditAwaitPendingPages()){drained=false;break;}
@@ -1218,13 +1225,40 @@ static bool auditAudio(const juce::File& out){
                 }
                 ++completed;
                 if(!correct||!identityOK||disk.streamUnderruns.load()!=0||disk.pageReadFailures.load()!=0)break;
+                if(completed%checkpointBlocks==0){
+                    // Sample resources outside processBlock. These are observational, not a leak assertion.
+                    const auto resources=lbAuditProcessMetrics();
+                    resourceOK=resourceOK&&resources.ok;++resourceCheckpoints;
+                    sampledPeakRss=juce::jmax(sampledPeakRss,resources.rssBytes);
+                    if(resourceCheckpoints==1)firstCheckpointRss=resources.rssBytes;
+                    lastCheckpointRss=resources.rssBytes;
+                    std::cout<<"FUNCTIONAL CHECKPOINT: virtual seconds="<<(completed*512ull/48000ull)
+                        <<" blocks="<<completed<<" rss bytes="<<resources.rssBytes
+                        <<" peak rss bytes="<<resources.peakRssBytes
+                        <<" CPU seconds="<<(resources.cpuSeconds-initialResources.cpuSeconds)
+                        <<" worker reads="<<disk.streamReads.load()<<" underruns="<<disk.streamUnderruns.load()
+                        <<" read failures="<<disk.pageReadFailures.load()<<std::endl;
+                }
             }
+            if(drained)drained=disk.auditAwaitPendingPages();
+            const auto finalResources=lbAuditProcessMetrics();
+            resourceOK=resourceOK&&finalResources.ok;
+            sampledPeakRss=juce::jmax(sampledPeakRss,finalResources.rssBytes);
             const auto seenCount=std::count(seen.begin(),seen.end(),true);
             check(drained,"functional asynchronous requests drained within bounded 10s watchdog");
-            check(correct&&completed==(std::uint64_t)blocks&&checkedFrames==28800000ull,"functional 600-second stereo PCM reference, every sample checked");
+            check(correct&&completed==(std::uint64_t)blocks&&checkedFrames==expectedFrames,
+                "functional "+juce::String(virtualSeconds)+"-second stereo PCM reference, every sample checked");
+            check(resourceOK&&resourceCheckpoints==blocks/checkpointBlocks,"functional resource observations at every 600-second sample-clock checkpoint");
             check(identityOK&&seenCount==256&&disk.peakVoices.load()>=57,"functional exact velocity and round-robin identity at every onset, all 256 stream IDs and polyphony");
             check(disk.streamUnderruns.load()==0&&disk.pageReadFailures.load()==0&&disk.streamReads.load()>0&&disk.offlineReads.load()==0,"functional asynchronous stream integrity, no offline fallback or missing pages");
             const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+            report+="FUNCTIONAL RESOURCE CONTROL: checkpoints="+juce::String(resourceCheckpoints)
+                +" initial RSS bytes="+juce::String((juce::int64)initialResources.rssBytes)
+                +" first checkpoint RSS bytes="+juce::String((juce::int64)firstCheckpointRss)
+                +" last checkpoint RSS bytes="+juce::String((juce::int64)lastCheckpointRss)
+                +" sampled peak RSS bytes="+juce::String((juce::int64)sampledPeakRss)
+                +" final RSS bytes="+juce::String((juce::int64)finalResources.rssBytes)
+                +" CPU seconds="+juce::String(finalResources.cpuSeconds-initialResources.cpuSeconds,3)+"\n";
             report+="FUNCTIONAL CONTROL: sample-clock blocks="+juce::String((juce::int64)completed)+" frames="+juce::String((juce::int64)checkedFrames)+" stream IDs="+juce::String((int)seenCount)+" exact onset identity="+juce::String(identityOK?1:0)+" peak voices="+juce::String(disk.peakVoices.load())+" max absolute PCM error="+juce::String(maxError,9)+" wall seconds="+juce::String(wall,3)+" worker reads="+juce::String((juce::int64)disk.streamReads.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" wait ns="+juce::String((juce::int64)waitNs)+" peak wait ns="+juce::String((juce::int64)peakWaitNs)+" callback timing misses (observed, not realtime qualification)="+juce::String((juce::int64)disk.deadlineMisses.load())+" peak callback ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+"\n";
             // Independent fractional-rate reference. The odd length avoids an ambiguous
             // exact end-of-sample at non-binary 44.1/88.2 kHz ratios. Every buffer includes
