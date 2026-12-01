@@ -109,6 +109,21 @@ public:
     bool auditDetailed=false;
     // Audit-only synchronization between callbacks, never compiled into plugin builds.
     // The existing asynchronous worker still owns decoding and publishes READY pages.
+    // Test-only rendezvous for an actual decoded old-bank completion. The
+    // worker holds state=2 until released, never holds the callback lock.
+    // 0 idle, 1 armed, 2 paused, 3 release, 4 completed, 5 watchdog.
+    std::atomic<int> auditCompletionGate{0};
+    std::atomic<bool> auditCompletedOldEpoch{false};
+    bool auditWaitCompletionGate(int expected){
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(std::chrono::steady_clock::now()<limit){
+            const auto state=auditCompletionGate.load(std::memory_order_acquire);
+            if(state==expected)return true;
+            if(state==5)return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
     bool auditAwaitPendingPages(){
         const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         if(!cacheAvailable.load(std::memory_order_acquire))return false;
@@ -641,7 +656,25 @@ private:
                 }
                 if(valid<=0)pageReadFailures.fetch_add(1,std::memory_order_relaxed);
                 else if(publishedAudioFrame.load(std::memory_order_relaxed)>page.deadline.load(std::memory_order_relaxed))expiredPageCompletions.fetch_add(1,std::memory_order_relaxed);
+#if defined(LB_VISUAL_AUDIT)
+                bool pausedCompletion=false;
+                int armed=1;
+                if(valid>0&&auditCompletionGate.compare_exchange_strong(armed,2,std::memory_order_acq_rel)){
+                    const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+                    while(auditCompletionGate.load(std::memory_order_acquire)==2
+                          &&!stopStream.load(std::memory_order_acquire)
+                          &&std::chrono::steady_clock::now()<limit)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    pausedCompletion=auditCompletionGate.load(std::memory_order_acquire)==3;
+                    if(pausedCompletion)
+                        auditCompletedOldEpoch.store(page.bankEpoch!=bankGeneration.load(std::memory_order_acquire),std::memory_order_release);
+                    else auditCompletionGate.store(5,std::memory_order_release);
+                }
+#endif
                 page.validFrames=valid;page.state.store(3,std::memory_order_release);
+#if defined(LB_VISUAL_AUDIT)
+                if(pausedCompletion)auditCompletionGate.store(4,std::memory_order_release);
+#endif
             }
         }
     }
@@ -1086,6 +1119,60 @@ static bool auditAudio(const juce::File& out){
             juce::Thread::sleep(6);
         }
         check(isolated&&disk.streamUnderruns.load()==beforeUnderruns,"stream catalog epoch isolates replaced bank including decoded tail");
+        // Deterministic overlap, not a race against incidental worker scheduling:
+        // stop one successful old-bank read immediately before READY publication,
+        // import the other bank and start its voice while that page is still filling.
+        {
+            Processor swapper(root.getChildFile("empty-forced-swap"));
+            swapper.setNonRealtime(false);swapper.prepareToPlay(48000,512);
+            bool prepared=writtenLong&&alternateWritten&&swapper.importSource(dir,false)==1;
+            check(prepared,"forced epoch fixture prepared");
+            if(prepared){
+                swapper.auditCompletionGate.store(1,std::memory_order_release);
+                juce::AudioBuffer<float> outPcm(2,512);juce::MidiBuffer note;
+                note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);
+                swapper.processBlock(outPcm,note);
+                const bool paused=swapper.auditWaitCompletionGate(2);
+                check(paused,"old-bank decoded page held before ready publication");
+                const bool replaced=paused&&swapper.importSource(alternate,false)==1;
+                bool clean=replaced;
+                if(replaced){
+                    note.clear();note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);
+                    swapper.processBlock(outPcm,note);
+                    for(int i=0;i<512;++i)
+                        if(!std::isfinite(outPcm.getSample(0,i))||!std::isfinite(outPcm.getSample(1,i))
+                            ||std::abs(outPcm.getSample(0,i)+.31f)>.0001f||std::abs(outPcm.getSample(1,i)-.17f)>.0001f)clean=false;
+                }
+                // Release on every path; a timed-out worker also has a bounded escape.
+                if(paused)swapper.auditCompletionGate.store(3,std::memory_order_release);
+                else swapper.auditCompletionGate.store(0,std::memory_order_release);
+                const bool oldCompleted=paused&&swapper.auditWaitCompletionGate(4)
+                    &&swapper.auditCompletedOldEpoch.load(std::memory_order_acquire);
+                check(replaced&&oldCompleted,"actual old-epoch completion published after bank replacement");
+                const auto before=swapper.streamUnderruns.load();
+                const auto errors=swapper.pageReadFailures.load();
+                int compared=replaced?512:0;
+                if(replaced){
+                    for(int position=512;position<96512;position+=512){
+                        if(!swapper.auditAwaitPendingPages()){clean=false;break;}
+                        note.clear();swapper.processBlock(outPcm,note);
+                        for(int i=0;i<512;++i){
+                            const float left=position+i<96000?-.31f:0.f,right=position+i<96000?.17f:0.f;
+                            const float l=outPcm.getSample(0,i),r=outPcm.getSample(1,i);
+                            if(!std::isfinite(l)||!std::isfinite(r)||std::abs(l-left)>.0001f||std::abs(r-right)>.0001f)clean=false;
+                        }
+                        compared+=512;
+                    }
+                }
+                check(clean&&oldCompleted&&compared==96768&&before==0&&errors==0
+                    &&swapper.streamUnderruns.load()==0&&swapper.pageReadFailures.load()==0
+                    &&swapper.streamReads.load()>0&&swapper.offlineReads.load()==0,
+                    "forced stale completion cannot contaminate new bank attack, streamed tail or silence");
+                report+="FORCED EPOCH CONTROL: old completion="+juce::String(oldCompleted?1:0)
+                    +" frames compared="+juce::String(compared)+" underruns="+juce::String((juce::int64)swapper.streamUnderruns.load())
+                    +" read failures="+juce::String((juce::int64)swapper.pageReadFailures.load())+"\n";
+            }
+        }
         // CPU-only control: same PCM and 64-voice render, with no disk requests.
         // Throughput here is observational, never a substitute for paced certification.
         {
