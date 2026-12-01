@@ -51,3 +51,5 @@ Voice recycling audit checks 64 simultaneous voices, the 65th onset, bulk replac
 External wrapper audit: separate VST3 host executable instantiates the actual compiled binary on macOS and Windows, tests MIDI/stereo PCM, exported mute automation and independent instance state restore. macOS also runs native auval against a temporary runner copy. No release certification claim.
 
 On macOS the external host audit also runs against the temporarily registered AU after successful native AUVAL, checking MIDI/PCM, exported mute automation and independent instance state restoration. AUVAL remains a separate required gate.
+
+External host validation now includes two actual plugin instances importing a distinct synthetic long bank via the normal startup preference, comparing all stereo frames through the streamed tail and checking independent mute automation. It is not a physical-device timing certification.
