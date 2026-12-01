@@ -10,3 +10,10 @@ Both builds, both short audits, and both functional tests passed after the bound
 
 ## Next: distinct-content identity and stereo reference
 Previous constant identical files validated the sample count, rendering and coverage but could not fully distinguish incorrect take contents. Generate individually coded 24-bit stereo fixtures with exact binary fractions (unique take ID, channel polarity, source block and within-block slope). Independent analytical reference based on MIDI event number and elapsed blocks, checking every output sample at tighter absolute tolerance 3e-6. Check actual stream ID at each onset against expected layer and RR, including wrap. Same 256 takes and 600 seconds virtual sample time. No production DSP change. No manual local steps. Strict paced certification unchanged and still pending. No new features or release claim.
+
+
+## Run 46607461881 — distinct-content identity confirmed
+Both short builds and both distinct-content functional controls passed: 256 stream IDs, exact onset identity=1, 56250 blocks, 28800000 frames, 59 peak voices, 96212 reads, zero missing pages and read failures. Maximum absolute error macOS 1.236e-6, Windows 0.712e-6 (threshold 3e-6). Mac observed 2 callback misses (28.587291 ms peak) in the unpaced functional test; Windows zero. No realtime certification.
+
+## Next: fractional streaming reference
+Add a separate 96017-frame stereo 48 kHz fixture with independent channel-dependent periodic values and an offset-7 MIDI onset at velocity 87. Check every frame of the real-time render path (asynchronous pages, no offline fallback) at 44.1/48/88.2/96/192 kHz and 32/64/127/128/256/512-sample blocks, 30 combinations per platform, including interpolation, attack-to-page boundary, end and silence. Audit waits only outside callbacks, bounded existing watchdog. Validate per-configuration underrun/read-failure deltas, absolute PCM error <=2e-6 and complete frame counts. Distinct content audit retained, no production DSP or certification threshold change. Real-time endurance and physical bank validation remain OPEN.

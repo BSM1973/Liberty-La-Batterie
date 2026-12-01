@@ -1226,6 +1226,76 @@ static bool auditAudio(const juce::File& out){
             check(disk.streamUnderruns.load()==0&&disk.pageReadFailures.load()==0&&disk.streamReads.load()>0&&disk.offlineReads.load()==0,"functional asynchronous stream integrity, no offline fallback or missing pages");
             const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
             report+="FUNCTIONAL CONTROL: sample-clock blocks="+juce::String((juce::int64)completed)+" frames="+juce::String((juce::int64)checkedFrames)+" stream IDs="+juce::String((int)seenCount)+" exact onset identity="+juce::String(identityOK?1:0)+" peak voices="+juce::String(disk.peakVoices.load())+" max absolute PCM error="+juce::String(maxError,9)+" wall seconds="+juce::String(wall,3)+" worker reads="+juce::String((juce::int64)disk.streamReads.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" wait ns="+juce::String((juce::int64)waitNs)+" peak wait ns="+juce::String((juce::int64)peakWaitNs)+" callback timing misses (observed, not realtime qualification)="+juce::String((juce::int64)disk.deadlineMisses.load())+" peak callback ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+"\n";
+            // Independent fractional-rate reference. The odd length avoids an ambiguous
+            // exact end-of-sample at non-binary 44.1/88.2 kHz ratios. Every buffer includes
+            // MIDI onset offset, interpolation across attack/page boundaries, and tail silence.
+            const auto rateDir=root.getChildFile("fractional-stream-fixture");
+            bool rateWritten=rateDir.createDirectory().wasOk();
+            constexpr int sourceLength=96017,onset=7,velocity=87;
+            if(rateWritten){
+                juce::WavAudioFormat format;
+                auto stream=std::make_unique<juce::FileOutputStream>(rateDir.getChildFile("36.wav"));
+                if(!stream->openedOk())rateWritten=false;
+                else{
+                    std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000,2u,24,juce::StringPairArray{},0));
+                    if(!writer)rateWritten=false;
+                    else{
+                        stream.release();juce::AudioBuffer<float> data(2,sourceLength);
+                        for(int i=0;i<sourceLength;++i){
+                            data.setSample(0,i,float(8192+19*(i%127))/65536.f);
+                            data.setSample(1,i,-float(4096+23*(i%89))/65536.f);
+                        }
+                        rateWritten=writer->writeFromAudioSampleBuffer(data,0,sourceLength);
+                    }
+                }
+            }
+            // Reuse the same processor only after all prior reads are complete. No offline fallback.
+            const bool rateImported=rateWritten&&disk.auditAwaitPendingPages()
+                &&disk.importSource(rateDir,false)==1&&disk.sampleCount()==1&&disk.streamedSamples.load()==1;
+            check(rateImported,"fractional-rate stereo streaming fixture loaded");
+            if(rateImported){
+                int qualified=0;std::uint64_t rateFrames=0;
+                double rateMaxError=0.;
+                for(double sr:{44100.,48000.,88200.,96000.,192000.})for(int buffer:{32,64,127,128,256,512}){
+                    disk.prepareToPlay(sr,buffer);
+                    juce::AudioBuffer<float> outPcm(2,buffer);juce::MidiBuffer events;events.ensureSize(256);
+                    const int end=onset+(int)std::ceil(double(sourceLength)*sr/48000.)+buffer;
+                    const auto oldUnderruns=disk.streamUnderruns.load(),oldFailures=disk.pageReadFailures.load(),oldOffline=disk.offlineReads.load();
+                    bool match=true;double errorMax=0.;std::uint64_t framesCompared=0;
+                    for(int startFrame=0;startFrame<end;startFrame+=buffer){
+                        if(!disk.auditAwaitPendingPages()){match=false;break;}
+                        events.clear();
+                        if(startFrame==0)events.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)velocity),onset);
+                        disk.processBlock(outPcm,events);
+                        for(int n=0;n<buffer;++n){
+                            const int elapsedFrame=startFrame+n-onset;
+                            const double position=double(elapsedFrame)*48000./sr;
+                            double expected[2]{0.,0.};
+                            if(elapsedFrame>=0&&position<sourceLength){
+                                const int a=(int)position,z=juce::jmin(a+1,sourceLength-1);
+                                const double f=position-a,g=double(velocity)/127./65536.;
+                                expected[0]=(8192.+19.*((1.-f)*(a%127)+f*(z%127)))*g;
+                                expected[1]=-(4096.+23.*((1.-f)*(a%89)+f*(z%89)))*g;
+                            }
+                            for(int c=0;c<2;++c){
+                                const double actual=outPcm.getSample(c,n);
+                                const double e=std::abs(actual-expected[c]);
+                                if(!std::isfinite(actual)||e>2.e-6)match=false;
+                                if(std::isfinite(e))errorMax=juce::jmax(errorMax,e);
+                            }
+                            ++framesCompared;
+                        }
+                        if(!match)break;
+                    }
+                    match=match&&disk.streamUnderruns.load()==oldUnderruns&&disk.pageReadFailures.load()==oldFailures&&disk.offlineReads.load()==oldOffline
+                        &&framesCompared==(std::uint64_t)(((end+buffer-1)/buffer)*buffer);
+                    check(match,"fractional streaming PCM "+juce::String((int)sr)+" Hz / "+juce::String(buffer)+" samples, error="+juce::String(errorMax,9));
+                    if(match)++qualified;
+                    rateFrames+=framesCompared;rateMaxError=juce::jmax(rateMaxError,errorMax);
+                }
+                check(qualified==30,"30 realtime-render-path sample-rate and buffer combinations");
+                report+="FRACTIONAL STREAM CONTROL: qualified="+juce::String(qualified)+" frames compared="+juce::String((juce::int64)rateFrames)+" peak absolute error="+juce::String(rateMaxError,9)+"\n";
+            }
             report+="STRICT REALTIME CERTIFICATION: NOT PERFORMED BY FUNCTIONAL CONTROL\n";
         }else if(imported){
             disk.prepareToPlay(48000,512);disk.auditDetailed=true;juce::AudioBuffer<float> b(2,512);
