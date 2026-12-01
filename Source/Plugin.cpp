@@ -107,6 +107,28 @@ public:
     std::uint64_t auditVoiceVisits=0,auditMixed=0,auditScalar=0,auditRequests=0;
     std::uint64_t lateVoiceVisits=0,lateMixed=0,lateScalar=0,lateRequests=0,lateMasterNs=0,lateBookkeepingNs=0;
     bool auditDetailed=false;
+    // Audit-only synchronization between callbacks, never compiled into plugin builds.
+    // The existing asynchronous worker still owns decoding and publishes READY pages.
+    bool auditAwaitPendingPages(){
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        if(!cacheAvailable.load(std::memory_order_acquire))return false;
+        for(;;){
+            bool pending=false;
+            for(int i=0;i<voiceCount*pagesPerVoice;++i){
+                const int state=streamPages[i].state.load(std::memory_order_acquire);
+                if(state==1||state==2){pending=true;break;}
+            }
+            if(!pending)return true;
+            if(std::chrono::steady_clock::now()>=limit)return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    void auditMarkStartedTakes(std::array<bool,256>& seen) const{
+        for(const auto& v:voices)if(v.slot>=0&&v.sample&&v.pos==512.0){
+            const int id=v.sample->streamId;
+            if(id>=0&&id<(int)seen.size())seen[(size_t)id]=true;
+        }
+    }
     std::uint64_t auditCoefficientUpdates=0,auditCoefficientHits=0;
     std::uint64_t auditReadyHits=0,auditReadyScans=0;
     struct RenderTrace{std::uint64_t voiceNs=0,mixNs=0,setupNs=0,lookupNs=0;int voice=-1,mixVoice=-1,setupVoice=-1,lookupVoice=-1,streamId=-1,position=-1,span=0;bool streamed=false;};
@@ -1072,8 +1094,9 @@ static bool auditAudio(const juce::File& out){
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
-    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control"||std::string(extended)=="stream-control")){
+    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control"||std::string(extended)=="stream-control"||std::string(extended)=="functional-control")){
         const bool full=std::string(extended)=="1";
+        const bool functional=std::string(extended)=="functional-control";
         const bool ramControl=std::string(extended)=="ram-control";
         const bool streamControl=std::string(extended)=="stream-control";
         const bool pairedControl=ramControl||streamControl;
@@ -1093,7 +1116,63 @@ static bool auditAudio(const juce::File& out){
             : disk.importSource(dir,false)==1&&disk.sampleCount()==takeCount&&disk.streamedSamples.load()==takeCount
               &&(streamControl?disk.residentPcmBytes.load()==32ull*(Processor::attackFrames+1)*2*sizeof(float):disk.sourceFileBytes.load()>2000000000ull));
         check(imported,ramControl?"32 long fully resident takes, zero streamed samples":streamControl?"32 matched long streamed takes":"generated multi-gigabyte bank >2 GB, 256 takes");
-        if(imported){
+        if(imported&&functional){
+            // Sample-clock qualification, NOT wall-clock certification.
+            // Every block uses the production realtime rendering path, not readOffline.
+            // Waiting for previously issued requests is confined to the audit harness.
+            disk.setNonRealtime(false);disk.prepareToPlay(48000,512);
+            juce::AudioBuffer<float> pcm(2,512);juce::MidiBuffer note;note.ensureSize(256);
+            constexpr int blocks=56250, sampleLength=30*48000, interval=48;
+            std::array<bool,256> seen{};
+            bool correct=true,drained=true;std::uint64_t completed=0,checkedFrames=0;
+            double maxError=0.;std::uint64_t waitNs=0,peakWaitNs=0;
+            const auto start=std::chrono::steady_clock::now();
+            std::cout<<"FUNCTIONAL CONTROL START: 600 seconds of sample-clock PCM, all 256 takes; not realtime certification"<<std::endl;
+            for(int blockIndex=0;blockIndex<blocks;++blockIndex){
+                const auto waitStart=std::chrono::steady_clock::now();
+                if(!disk.auditAwaitPendingPages()){drained=false;break;}
+                const auto wait=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-waitStart).count();
+                waitNs+=wait;peakWaitNs=juce::jmax(peakWaitNs,wait);
+                note.clear();
+                if(blockIndex%interval==0){
+                    const int velocity=10+16*((blockIndex/interval)%8);
+                    note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)velocity),0);
+                }
+                disk.processBlock(pcm,note);
+                if(blockIndex%interval==0)disk.auditMarkStartedTakes(seen);
+                // Independent analytic reference: each fixture is constant .01 stereo,
+                // all onsets block-aligned and no voice stealing at this cadence.
+                float fullGain=0.f,tailGain=0.f;int tailLength=0;
+                const int last=blockIndex/interval;
+                const int first=juce::jmax(0,(blockIndex-(sampleLength-1)/512)/interval);
+                for(int n=first;n<=last;++n){
+                    const int remaining=sampleLength-(blockIndex-n*interval)*512;
+                    if(remaining<=0)continue;
+                    const float g=(10+16*(n%8))/127.f;
+                    if(remaining>=512)fullGain+=g;else{tailGain+=g;tailLength=remaining;}
+                }
+                for(int i=0;i<512;++i){
+                    const float expected=.01f*(fullGain+(i<tailLength?tailGain:0.f));
+                    for(int c=0;c<2;++c){
+                        const auto x=pcm.getSample(c,i);
+                        if(!std::isfinite(x)){correct=false;continue;}
+                        const auto error=std::abs(double(x)-double(expected));maxError=juce::jmax(maxError,error);
+                        if(error>5.e-5)correct=false;
+                    }
+                    ++checkedFrames;
+                }
+                ++completed;
+                if(!correct||disk.streamUnderruns.load()!=0||disk.pageReadFailures.load()!=0)break;
+            }
+            const auto seenCount=std::count(seen.begin(),seen.end(),true);
+            check(drained,"functional asynchronous requests drained within bounded 10s watchdog");
+            check(correct&&completed==(std::uint64_t)blocks&&checkedFrames==28800000ull,"functional 600-second stereo PCM reference, every sample checked");
+            check(seenCount==256&&disk.peakVoices.load()>=57,"functional coverage of all 256 stream IDs and polyphony");
+            check(disk.streamUnderruns.load()==0&&disk.pageReadFailures.load()==0&&disk.streamReads.load()>0&&disk.offlineReads.load()==0,"functional asynchronous stream integrity, no offline fallback or missing pages");
+            const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+            report+="FUNCTIONAL CONTROL: sample-clock blocks="+juce::String((juce::int64)completed)+" frames="+juce::String((juce::int64)checkedFrames)+" stream IDs="+juce::String((int)seenCount)+" peak voices="+juce::String(disk.peakVoices.load())+" max absolute PCM error="+juce::String(maxError,9)+" wall seconds="+juce::String(wall,3)+" worker reads="+juce::String((juce::int64)disk.streamReads.load())+" underruns="+juce::String((juce::int64)disk.streamUnderruns.load())+" read failures="+juce::String((juce::int64)disk.pageReadFailures.load())+" wait ns="+juce::String((juce::int64)waitNs)+" peak wait ns="+juce::String((juce::int64)peakWaitNs)+" callback timing misses (observed, not realtime qualification)="+juce::String((juce::int64)disk.deadlineMisses.load())+" peak callback ns="+juce::String((juce::int64)disk.peakCallbackNanos.load())+"\n";
+            report+="STRICT REALTIME CERTIFICATION: NOT PERFORMED BY FUNCTIONAL CONTROL\n";
+        }else if(imported){
             disk.prepareToPlay(48000,512);disk.auditDetailed=true;juce::AudioBuffer<float> b(2,512);
             juce::MidiBuffer midi;midi.ensureSize(256);
             // Audit-only audio simulation. Disk worker and host/plugin DSP unchanged.
