@@ -75,9 +75,42 @@ jobs:
             echo "::warning::Metal artwork missing. This is a development build, not a visual certification."
           fi
       - name: Configure
-        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release -DLB_BUILD_VISUAL_AUDIT=ON -DLB_REQUIRE_METAL_ART=${{ inputs.require_artwork == true && 'ON' || 'OFF' }}
+        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_BUILD_TYPE=Release -DLB_BUILD_VISUAL_AUDIT=ON -DLB_BUILD_HOST_AUDIT=ON -DLB_REQUIRE_METAL_ART=${{ inputs.require_artwork == true && 'ON' || 'OFF' }}
       - name: Compile
         run: cmake --build build --config Release --parallel 2
+      - name: External VST3 host qualification (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -o pipefail
+          ./build/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit "$PWD/build/LaBatterie_artefacts/Release/VST3/La Batterie.vst3" | tee host-audit.txt
+      - name: External VST3 host qualification (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "./build/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit.exe" "$PWD/build/LaBatterie_artefacts/Release/VST3/La Batterie.vst3" | Tee-Object -FilePath host-audit.txt
+          exit $LASTEXITCODE
+      - name: Native Audio Unit validation (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto "build/LaBatterie_artefacts/Release/AU/La Batterie.component" "$HOME/Library/Audio/Plug-Ins/Components/La Batterie.component"
+          # Ad-hoc signing only the temporary runner copy, not the distribution artifact.
+          codesign --force --sign - "$HOME/Library/Audio/Plug-Ins/Components/La Batterie.component"
+          killall AudioComponentRegistrar 2>/dev/null || true
+          /usr/bin/auval -v aumu Lbat Lbms | tee auval-audit.txt
+          grep -q 'AU VALIDATION SUCCEEDED' auval-audit.txt
+      - name: Upload external host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-host-audit
+          path: |
+            host-audit.txt
+            auval-audit.txt
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

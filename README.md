@@ -47,3 +47,5 @@ Functional endurance can additionally exercise 3600 seconds of sample-clock play
 Audit-only deterministic bank replacement control holds a decoded old-epoch page before READY publication, replaces the bank and verifies the new attack, streamed tail and silence after the old completion is published. No production changes.
 
 Voice recycling audit checks 64 simultaneous voices, the 65th onset, bulk replacement during streaming and wrapped voice reuse against an independent stereo reference. Audit-only; production unchanged.
+
+External wrapper audit: separate VST3 host executable instantiates the actual compiled binary on macOS and Windows, tests MIDI/stereo PCM, exported mute automation and independent instance state restore. macOS also runs native auval against a temporary runner copy. No release certification claim.
