@@ -25,7 +25,10 @@ print(name)
 PY
 )"
 /usr/bin/file "$src/Contents/MacOS/$exe"
-/usr/bin/lipo -verify_arch arm64 "$src/Contents/MacOS/$exe"
+# cctools lipo expects the input file before -verify_arch; subsequent tokens
+# are parsed as architecture names.
+/usr/bin/lipo "$src/Contents/MacOS/$exe" -verify_arch arm64
+echo "AU ARCHITECTURE PASS: $(/usr/bin/lipo "$src/Contents/MacOS/$exe" -archs)"
 # Use the system-standard component directory on the ephemeral runner. Refuse to
 # replace anything already installed. Leave the distributed build untouched.
 if [[ -e "$dest" || -L "$dest" ]]; then
