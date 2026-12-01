@@ -1176,6 +1176,78 @@ static bool auditAudio(const juce::File& out){
                     +" read failures="+juce::String((juce::int64)swapper.pageReadFailures.load())+"\n";
             }
         }
+        // Force voice stealing and round-robin reuse at the full 64-voice limit.
+        // Old voices have reached streamed pages before the bulk replacement.
+        {
+            const auto stealingDir=root.getChildFile("stealing-fixture");
+            const bool copied=stealingDir.createDirectory().wasOk()
+                &&dir.getChildFile("36.wav").copyFileTo(stealingDir.getChildFile("36.wav"))
+                &&alternate.getChildFile("36.wav").copyFileTo(stealingDir.getChildFile("38.wav"));
+            Processor stealing(root.getChildFile("empty-stealing"));
+            stealing.setNonRealtime(false);stealing.prepareToPlay(48000,512);
+            const bool loaded=copied&&stealing.importSource(stealingDir,false)==2
+                &&stealing.sampleCount()==2&&stealing.streamedSamples.load()==2;
+            check(loaded,"voice reuse fixture: two distinct streamed instruments");
+            if(loaded){
+                constexpr int span=512,length=96000,firstSteal=span+7,bulkSteal=140*span+13,wrapSteal=145*span+19;
+                constexpr int end=wrapSteal+length+span;
+                juce::AudioBuffer<float> output(2,span);juce::MidiBuffer events;events.ensureSize(4096);
+                bool clean=true,drained=true;std::uint64_t compared=0;
+                double maxError=0.;
+                for(int pos=0;pos<end;pos+=span){
+                    if(!stealing.auditAwaitPendingPages()){drained=false;break;}
+                    events.clear();
+                    auto trigger=[&](int at,int midiNote,int vel,int count){
+                        if(at>=pos&&at<pos+span)
+                            for(int n=0;n<count;++n)events.addEvent(juce::MidiMessage::noteOn(1,midiNote,(juce::uint8)vel),at-pos);
+                    };
+                    trigger(0,36,2,64);
+                    trigger(firstSteal,38,11,1);
+                    trigger(bulkSteal,38,2,63);
+                    trigger(wrapSteal,36,7,1);
+                    stealing.processBlock(output,events);
+                    for(int i=0;i<span;++i){
+                        const int frame=pos+i;
+                        double expectedL=0.,expectedR=0.;
+                        auto addOld=[&](int age,int count,int vel){
+                            if(age<0||age>=length||count<=0)return;
+                            const double g=double(count)*vel/127.;
+                            expectedL+=(.2+(age%101)*.001)*g;
+                            expectedR+=(.1+(age%79)*.001)*g;
+                        };
+                        auto addNew=[&](int age,int count,int vel){
+                            if(age<0||age>=length||count<=0)return;
+                            const double g=double(count)*vel/127.;
+                            expectedL-=.31*g;expectedR+=.17*g;
+                        };
+                        // Independent timeline: 64 initial voices, then voice 0,
+                        // then voices 1..63, then voice 0 again after wrap.
+                        if(frame<bulkSteal)addOld(frame,frame<firstSteal?64:63,2);
+                        if(frame<wrapSteal)addNew(frame-firstSteal,1,11);
+                        addNew(frame-bulkSteal,63,2);
+                        addOld(frame-wrapSteal,1,7);
+                        const double l=output.getSample(0,i),rr=output.getSample(1,i);
+                        if(!std::isfinite(l)||!std::isfinite(rr)){clean=false;continue;}
+                        const double error=std::max(std::abs(l-expectedL),std::abs(rr-expectedR));
+                        maxError=std::max(maxError,error);
+                        if(error>1.e-4)clean=false;
+                    }
+                    compared+=span;
+                    if(!clean||stealing.streamUnderruns.load()!=0||stealing.pageReadFailures.load()!=0)break;
+                }
+                check(drained&&stealing.auditAwaitPendingPages(),"voice reuse asynchronous reads drained within watchdog");
+                check(clean&&compared==std::uint64_t((end+span-1)/span)*span
+                    &&stealing.peakVoices.load()==64&&stealing.streamUnderruns.load()==0
+                    &&stealing.pageReadFailures.load()==0&&stealing.streamReads.load()>0
+                    &&stealing.offlineReads.load()==0,
+                    "64-voice saturation, 65th onset, full replacement and wrapped reuse match independent stereo PCM");
+                report+="VOICE REUSE CONTROL: frames="+juce::String((juce::int64)compared)
+                    +" peak voices="+juce::String(stealing.peakVoices.load())
+                    +" max absolute error="+juce::String(maxError,9)
+                    +" underruns="+juce::String((juce::int64)stealing.streamUnderruns.load())
+                    +" read failures="+juce::String((juce::int64)stealing.pageReadFailures.load())+"\n";
+            }
+        }
         // CPU-only control: same PCM and 64-voice render, with no disk requests.
         // Throughput here is observational, never a substitute for paced certification.
         {

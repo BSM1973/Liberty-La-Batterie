@@ -45,3 +45,5 @@ The functional audit also tests 30 sample-rate/buffer combinations through the a
 Functional endurance can additionally exercise 3600 seconds of sample-clock playback (337500 blocks, 172800000 stereo frames), with six resource checkpoints and a final bounded worker drain. It is not a one-hour wall-clock realtime certification; the strict paced certification remains unchanged.
 
 Audit-only deterministic bank replacement control holds a decoded old-epoch page before READY publication, replaces the bank and verifies the new attack, streamed tail and silence after the old completion is published. No production changes.
+
+Voice recycling audit checks 64 simultaneous voices, the 65th onset, bulk replacement during streaming and wrapped voice reuse against an independent stereo reference. Audit-only; production unchanged.

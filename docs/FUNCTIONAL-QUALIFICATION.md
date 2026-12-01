@@ -35,3 +35,10 @@ Previous bank replacement tests did not guarantee an actual in-flight old decode
 
 ## Run 46624979339 — audit compilation failure
 Both compilers rejected `writtenLong` at Plugin.cpp:1128 (Clang undeclared identifier; MSVC C2065). This variable was scoped to the earlier fixture creation block. No runtime test was executed. Replace the invalid reference with direct fixture-file existence and successful import checks; assert exactly one mapped streamed take and expected stereo attack preload bytes, and verify the replacement bank is streamed too. Deterministic stale-completion assertions, watchdog, PCM comparison and strict certification gates unchanged. Production DSP unchanged. Rerun both builds and functional qualification.
+
+
+## Run 46639571148 — deterministic bank replacement confirmed
+Both builds and both functional jobs passed (99 standard/short and 132 functional PASS checks per platform). Actual old-epoch completion published after replacement, 96768 stereo frames compared on each platform, no underruns or read errors. The bank-switch safety scenario is validated. Existing distinct-content 256-take and 30 rate/buffer controls passed. Mac unpaced functional timing still observed seven overruns (32.668833ms peak); Windows zero. No real-time certification.
+
+## Voice recycling at 64-voice saturation
+Add two-stream synthetic instruments: 64 initial voices, 65th onset at sample offset 7, bulk replacement of remaining 63 old voices after reaching streamed pages, and wrapped voice-0 reuse at offset 19. Independent analytic stereo reference evaluates the actual intended note timeline, including onset offsets, old/new mixing, read-page reuse and final silence. Bounded waits between callbacks only. Exact full frame count, peak 64, PCM error <=1e-4, zero underruns/read failures, actual streaming and no offline fallback required. No production changes, no change to strict certification. Physical Metal validation and strict realtime remain OPEN.
