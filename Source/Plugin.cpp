@@ -1125,7 +1125,9 @@ static bool auditAudio(const juce::File& out){
         {
             Processor swapper(root.getChildFile("empty-forced-swap"));
             swapper.setNonRealtime(false);swapper.prepareToPlay(48000,512);
-            bool prepared=writtenLong&&alternateWritten&&swapper.importSource(dir,false)==1;
+            const bool prepared=alternateWritten&&dir.getChildFile("36.wav").existsAsFile()
+                &&swapper.importSource(dir,false)==1&&swapper.sampleCount()==1&&swapper.streamedSamples.load()==1
+                &&swapper.residentPcmBytes.load()==std::uint64_t(Processor::attackFrames+1)*2*sizeof(float);
             check(prepared,"forced epoch fixture prepared");
             if(prepared){
                 swapper.auditCompletionGate.store(1,std::memory_order_release);
@@ -1134,7 +1136,8 @@ static bool auditAudio(const juce::File& out){
                 swapper.processBlock(outPcm,note);
                 const bool paused=swapper.auditWaitCompletionGate(2);
                 check(paused,"old-bank decoded page held before ready publication");
-                const bool replaced=paused&&swapper.importSource(alternate,false)==1;
+                const bool replaced=paused&&swapper.importSource(alternate,false)==1
+                    &&swapper.sampleCount()==1&&swapper.streamedSamples.load()==1;
                 bool clean=replaced;
                 if(replaced){
                     note.clear();note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);
