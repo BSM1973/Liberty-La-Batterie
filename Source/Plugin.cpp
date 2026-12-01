@@ -948,8 +948,23 @@ static bool auditAudio(const juce::File& out){
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),0.f)&&approximatelyEqual(audio.getSample(1,5),attenuated),"cached mixer coefficients update for gain and pan");
         const auto updates=p.auditCoefficientUpdates;
         hit(38,127);check(p.auditCoefficientUpdates==updates&&approximatelyEqual(audio.getSample(1,5),attenuated),"unchanged mixer coefficients reused");
-        set("solo",0,1.f);hit(38,127);check(audio.getMagnitude(0,64)==0.f&&audio.getMagnitude(1,64)==0.f,"solo stays live with cached coefficients");
-        set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(audio.getMagnitude(1,64)==0.f,"mute stays live with cached coefficients");
+        // Inspect both channels explicitly over the valid sample range. The two-argument
+        // getMagnitude overload takes (startSample, numSamples), not (channel, numSamples).
+        auto silent=[](const juce::AudioBuffer<float>& buffer){
+            for(int c=0;c<buffer.getNumChannels();++c)
+                for(int n=0;n<buffer.getNumSamples();++n)
+                    if(buffer.getSample(c,n)!=0.f)return false;
+            return true;
+        };
+        // Prove the checker rejects either channel, including the final frame.
+        juce::AudioBuffer<float> silenceProbe(2,64);silenceProbe.clear();
+        bool checkerOK=silent(silenceProbe);
+        silenceProbe.setSample(0,63,.125f);checkerOK=checkerOK&&!silent(silenceProbe);
+        silenceProbe.clear();silenceProbe.setSample(1,63,.125f);checkerOK=checkerOK&&!silent(silenceProbe);
+        silenceProbe.clear();silenceProbe.setSample(1,0,std::numeric_limits<float>::quiet_NaN());checkerOK=checkerOK&&!silent(silenceProbe);
+        check(checkerOK,"silence reference checks both channels including last frame and rejects NaN");
+        set("solo",0,1.f);hit(38,127);check(silent(audio),"solo stays live with cached coefficients");
+        set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(silent(audio),"mute stays live with cached coefficients");
         set("mute",1,0.f);set("gain",1,0.f);set("pan",1,0.f);
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
     }
