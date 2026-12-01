@@ -22,10 +22,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.12-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.13-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.12-Windows-x64
+            artifact: La-Batterie-v0.3.5.13-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -82,6 +82,45 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  ram_control:
+    name: macOS 10-minute paced RAM control
+    needs: build
+    # This is a separate diagnostic, not a streaming certification.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ram-control]')
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      LB_EXTENDED_AUDIT: 'ram-control'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.13-macOS-ARM64-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Capture macOS runner information
+        shell: bash
+        run: |
+          sw_vers
+          uname -m
+          sysctl hw.ncpu hw.memsize
+          vm_stat
+      - name: Paced RAM-only reference (600 seconds)
+        run: ./audit-runner/LaBatterieVisualAudit ram-control-audit
+      - name: Capture final VM statistics
+        if: always()
+        run: vm_stat
+      - name: Upload RAM control evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.13-macOS-RAM-control
+          path: ram-control-audit/
+          if-no-files-found: warn
+
   certification:
     name: Endurance 60 min (${{ matrix.os }})
     needs: build
@@ -92,9 +131,9 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.12-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.13-macOS-ARM64
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.12-Windows-x64
+            artifact: La-Batterie-v0.3.5.13-Windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     env:

@@ -28,3 +28,6 @@ v0.3.5.11: validated per-voice ready-page hint and audit-only voice/SIMD-span ti
 
 
 v0.3.5.12: cache per-slot gain and pan coefficients across render segments, invalidate when raw parameter values change; mute/solo remain evaluated per segment. Independent mixer parameter regression checks. Audit-only setup and page lookup timings separate from SIMD. Short diagnostics only; full 60-minute certification remains required and pending.
+
+
+v0.3.5.13: audit-only paced RAM control (10 minutes, 32 fully resident 30s stereo takes, same MIDI cadence and 48kHz/512-frame callback, no stream decoding), macOS runner information and VM counters. The standard streaming diagnostic and strict 60-minute certification criteria are unchanged. RAM control is not a streaming certification. No new production DSP or reader changes. Phase 0.3.5 remains blocked pending full certification and real sample validation; a green diagnostic alone cannot authorize phase 0.3.6.
