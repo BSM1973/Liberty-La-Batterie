@@ -16,7 +16,42 @@ on:
 permissions:
   contents: read
 jobs:
+  native_control:
+    name: macOS independent native timing control (no JUCE)
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[native-control]')
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record environment
+        run: |
+          sw_vers
+          uname -m
+          sysctl hw.ncpu hw.memsize
+          vm_stat
+      - name: Compile independent control only
+        run: clang++ -std=c++17 -O3 -Wall -Wextra -Werror Tools/MacTimingControl.cpp -o native-timing-control
+      - name: Independent paced RAM mix (600 seconds)
+        shell: bash
+        run: |
+          set -o pipefail
+          ./native-timing-control 600 | tee native-timing-report.txt
+      - name: Record final VM statistics
+        if: always()
+        run: vm_stat
+      - name: Upload native timing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-independent-native-timing-control
+          path: |
+            native-timing-control
+            native-timing-report.txt
+          if-no-files-found: warn
+
   build:
+    # A native-only diagnostic commit must not rebuild unchanged plugin binaries.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[native-control]')
     strategy:
       fail-fast: false
       matrix:
