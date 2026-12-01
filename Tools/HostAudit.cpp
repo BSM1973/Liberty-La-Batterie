@@ -5,6 +5,8 @@
 #include <thread>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <array>
 
 namespace {
 constexpr int sampleFrames=19, blockSize=64, onset=7;
@@ -14,6 +16,11 @@ float longValue(int channel,int frame){
     return channel==0?float(4096+17*(frame%127))/65536.f
                      :-float(2048+29*(frame%89))/65536.f;
 }
+constexpr int pacedTakes=32,pacedInterval=3,pacedVelocity=2,pacedBlocks=5625;
+float pacedValue(int channel,int frame,int take){
+    return channel==0?float(4096+17*(frame%127)+31*take)/65536.f
+                     :-float(2048+29*(frame%89)+23*take)/65536.f;
+}
 struct Fixture {
     juce::File directory=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
@@ -21,10 +28,11 @@ struct Fixture {
     juce::File file=directory.getChildFile("36.wav");
     juce::File streamingDirectory=directory.getParentDirectory().getChildFile("HostAuditStreaming");
     juce::File longFile=streamingDirectory.getChildFile("36.wav");
-    bool owned=false,ownedStreaming=false,ownedPreference=false;
+    juce::File pacedDirectory=directory.getParentDirectory().getChildFile("HostAuditPaced");
+    bool owned=false,ownedStreaming=false,ownedPreference=false,ownedPaced=false;
     bool create(){
         // Never overwrite an existing user sample or redirect an existing local bank.
-        if(directory.exists()||preference.exists()||streamingDirectory.exists())return false;
+        if(directory.exists()||preference.exists()||streamingDirectory.exists()||pacedDirectory.exists())return false;
         if(directory.createDirectory().failed())return false;
         owned=true;
         juce::WavAudioFormat format;
@@ -60,8 +68,29 @@ struct Fixture {
         ownedPreference=true;
         return preference.replaceWithText(streamingDirectory.getFullPathName());
     }
+    juce::File pacedFile(int take) const{
+        return pacedDirectory.getChildFile("36_v001_rr"+juce::String(take+1).paddedLeft('0',2)+".wav");
+    }
+    bool enablePaced(){
+        if(!owned||!ownedPreference||pacedDirectory.exists())return false;
+        if(pacedDirectory.createDirectory().failed())return false;
+        ownedPaced=true;
+        juce::WavAudioFormat format;
+        juce::AudioBuffer<float> pcm(2,longFrames);
+        for(int take=0;take<pacedTakes;++take){
+            auto stream=std::make_unique<juce::FileOutputStream>(pacedFile(take));
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),sampleRate,2u,24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();
+            for(int c=0;c<2;++c)for(int i=0;i<longFrames;++i)pcm.setSample(c,i,pacedValue(c,i,take));
+            if(!writer->writeFromAudioSampleBuffer(pcm,0,longFrames))return false;
+        }
+        return preference.replaceWithText(pacedDirectory.getFullPathName());
+    }
     ~Fixture(){
         if(ownedPreference)preference.deleteFile();
+        if(ownedPaced){for(int i=0;i<pacedTakes;++i)pacedFile(i).deleteFile();pacedDirectory.deleteFile();}
         if(ownedStreaming){longFile.deleteFile();streamingDirectory.deleteFile();}
         if(owned){file.deleteFile();directory.deleteFile();}
     }
@@ -114,6 +143,69 @@ bool awaitImportedBank(juce::AudioPluginInstance& p){
         if(std::chrono::steady_clock::now()>=limit)return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+}
+// The first paced take matches the long fixture, but subsequent takes differ.
+bool runPacedControl(juce::AudioPluginInstance& p){
+    using Clock=std::chrono::steady_clock;
+    const auto period=std::chrono::duration<double>(double(longBlock)/sampleRate);
+    const double budgetNs=1.e9*longBlock/sampleRate;
+    juce::AudioBuffer<float> audio(2,longBlock);juce::MidiBuffer midi;midi.ensureSize(256);
+    int completed=0,misses=0,lateWakes=0,peakVoices=0;
+    double peakNs=0.,peakWakeNs=0.,maxError=0.;bool correct=true;
+    const auto start=Clock::now();
+    for(int block=0;block<pacedBlocks;++block){
+        const auto due=start+std::chrono::duration_cast<Clock::duration>(period*block);
+        std::this_thread::sleep_until(due);
+        audio.clear();midi.clear();
+        if(block%pacedInterval==0)
+            midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)pacedVelocity),0);
+        const auto began=Clock::now();
+        const double wakeNs=std::chrono::duration<double,std::nano>(began-due).count();
+        peakWakeNs=std::max(peakWakeNs,wakeNs);if(wakeNs>budgetNs)++lateWakes;
+        // Only the actual hosted production processBlock is measured.
+        p.processBlock(audio,midi);
+        const double ns=std::chrono::duration<double,std::nano>(Clock::now()-began).count();
+        peakNs=std::max(peakNs,ns);if(ns>budgetNs)++misses;
+        // Independent analytic reference outside the measured region. Precompute
+        // periodic sums for fully active voices; a partial tail is handled separately.
+        std::array<double,127> left{};std::array<double,89> right{};
+        const int last=block/pacedInterval;
+        const int first=std::max(0,(block-(longFrames-1)/longBlock)/pacedInterval);
+        int voices=0,tailLength=0,tailAge=0,tailTake=0;
+        for(int note=first;note<=last;++note){
+            const int age=(block-note*pacedInterval)*longBlock,remaining=longFrames-age;
+            if(remaining<=0)continue;
+            ++voices;const int take=note%pacedTakes;
+            if(remaining<longBlock){tailLength=remaining;tailAge=age;tailTake=take;continue;}
+            for(int i=0;i<127;++i)left[(size_t)i]+=pacedValue(0,age+i,take);
+            for(int i=0;i<89;++i)right[(size_t)i]+=pacedValue(1,age+i,take);
+        }
+        peakVoices=std::max(peakVoices,voices);
+        for(int i=0;i<longBlock;++i){
+            const double expectedL=(left[(size_t)(i%127)]+(i<tailLength?pacedValue(0,tailAge+i,tailTake):0.))*pacedVelocity/127.;
+            const double expectedR=(right[(size_t)(i%89)]+(i<tailLength?pacedValue(1,tailAge+i,tailTake):0.))*pacedVelocity/127.;
+            const double l=audio.getSample(0,i),r=audio.getSample(1,i);
+            if(!std::isfinite(l)||!std::isfinite(r)){correct=false;continue;}
+            const double e=std::max(std::abs(l-expectedL),std::abs(r-expectedR));
+            maxError=std::max(maxError,e);if(e>1.e-5)correct=false;
+        }
+        ++completed;
+        if(!correct){
+            std::cerr<<"Paced host PCM mismatch at block "<<block<<" peak error "<<maxError<<std::endl;
+            break;
+        }
+        // Keep collecting full evidence after timing misses; never mask the result.
+    }
+    if(completed==pacedBlocks)
+        std::this_thread::sleep_until(start+std::chrono::duration_cast<Clock::duration>(period*pacedBlocks));
+    const auto elapsed=std::chrono::duration<double>(Clock::now()-start).count();
+    std::cout<<"HOST PACED CONTROL: blocks="<<completed<<" frames="<<std::uint64_t(completed)*longBlock
+        <<" wall seconds="<<elapsed<<" expected peak voices="<<peakVoices
+        <<" max PCM error="<<maxError<<" callback misses="<<misses
+        <<" peak callback ns="<<peakNs<<" late wakes beyond period="<<lateWakes
+        <<" peak wake ns="<<peakWakeNs<<" budget ns="<<budgetNs<<std::endl;
+    // Do not infer native device timing from this host-paced synthetic control.
+    return correct&&completed==pacedBlocks&&elapsed>=60.&&peakVoices==63&&misses==0;
 }
 juce::AudioProcessorParameter* kickMute(juce::AudioPluginInstance& p){
     for(auto* param:p.getParameters())if(param->getName(128)=="Grosse caisse Mute")return param;
@@ -225,6 +317,20 @@ int main(int argc,char** argv){
                 }
             }
             first->releaseResources();second->releaseResources();
+        }
+    }
+    if(const auto* paced=std::getenv("LB_HOST_PACED");paced&&juce::String(paced)=="1"){
+        const bool prepared=fixture.enablePaced();
+        check(prepared,"32 distinct streamed takes prepared for production host timing");
+        if(prepared){
+            auto timed=manager.createPluginInstance(*descriptions[0],sampleRate,longBlock,error);
+            check(timed!=nullptr,"production host timing instance created");
+            if(timed){
+                const bool ready=awaitImportedBank(*timed);
+                check(ready,"production host timing bank selected");
+                if(ready)check(runPacedControl(*timed),"60-second hosted production PCM and callback budget (not full realtime certification)");
+                timed->releaseResources();
+            }
         }
     }
     std::cout<<label<<(ok?" HOST AUDIT PASS":" HOST AUDIT FAIL")<<std::endl;

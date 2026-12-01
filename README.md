@@ -53,3 +53,5 @@ External wrapper audit: separate VST3 host executable instantiates the actual co
 On macOS the external host audit also runs against the temporarily registered AU after successful native AUVAL, checking MIDI/PCM, exported mute automation and independent instance state restoration. AUVAL remains a separate required gate.
 
 External host validation now includes two actual plugin instances importing a distinct synthetic long bank via the normal startup preference, comparing all stereo frames through the streamed tail and checking independent mute automation. It is not a physical-device timing certification.
+
+Opt-in [host-paced] qualification adds a 60-second production AU/VST3 callback timing and complete PCM check with 32 distinct streamed takes and expected peak 63 simultaneous voices. Timing misses fail this diagnostic; strict full certification remains separate and open.
