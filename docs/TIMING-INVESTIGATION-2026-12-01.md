@@ -20,3 +20,9 @@ For the matching streaming comparison:
 LB_EXTENDED_AUDIT=stream-control ./LaBatterieVisualAudit "$PWD/stream-control-physical"
 ```
 These run the existing synthetic audit, not a physical audio interface or DAW test. Use a plugged-in Mac with other DAWs closed, record macOS and hardware, retain both audio-audit.txt reports. A successful result is not the mandatory full 60-minute streaming certification or a real Metal bank validation. No progression to 0.3.6. 
+
+## Independent native result — run 46600760384
+
+Native control compiled successfully, with no JUCE or plugin code. macOS 15.8.2, 3 reported CPUs, 7516192768 bytes RAM. Native scheduling policy accepted (0). 368640000 bytes initialized PCM, 9804 blocks, peak 59 voices, 104.578 seconds, all PCM checks correct, zero late wakes beyond one block, one callback deadline miss: 11.8131 ms against 10.6667 ms. Approximate thread CPU including verification: 11.821167 ms. Global swapouts zero. Native control FAILED. The occurrence of a similar anomaly outside the plugin is demonstrated; this does not prove a specific hypervisor, OS, hardware or clock mechanism, nor excuse any plugin defect.
+
+**Decision: stop speculative CI retries and production DSP modifications for this timing issue.** Preserve v0.3.5.14. Both compilation/short qualification results remain valid for their exact source; macOS full streaming certification remains OPEN, Windows previous full pass is not certification of the new version. Next required evidence: run the existing audit binary on a physical ARM64 Mac. No new build is justified until new evidence or a demonstrated defect. No phase advancement or threshold relaxation. Native report: https://github.com/BSM1973/Liberty-La-Batterie/actions/runs/46600760384/artifacts/15463686820
