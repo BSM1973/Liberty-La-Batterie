@@ -51,49 +51,57 @@ bool renderReference(juce::AudioPluginInstance& p,bool muted){
 }
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI gui;
-    if(argc!=2){std::cerr<<"Usage: LaBatterieHostAudit /path/to/La Batterie.vst3"<<std::endl;return 2;}
+    if(argc!=2){std::cerr<<"Usage: LaBatterieHostAudit /path/to/La Batterie.vst3 or registered .component"<<std::endl;return 2;}
     const auto path=juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1]));
-    if(!path.exists()){std::cerr<<"VST3 bundle missing"<<std::endl;return 2;}
+    if(!path.exists()){std::cerr<<"Plugin bundle missing"<<std::endl;return 2;}
+    const bool au=path.hasFileExtension(".component");
+    const char* label=au?"AU":"VST3";
+    if(!au&&!path.hasFileExtension(".vst3")){std::cerr<<"Unsupported plugin bundle"<<std::endl;return 2;}
     Fixture fixture;
     if(!fixture.create()){std::cerr<<"Cannot create isolated synthetic fixture; existing data not overwritten"<<std::endl;return 2;}
     juce::AudioPluginFormatManager manager;
-    auto* format=new juce::VST3PluginFormat();
+    juce::AudioPluginFormat* format=nullptr;
+#if JUCE_MAC && JUCE_PLUGINHOST_AU
+    if(au)format=new juce::AudioUnitPluginFormat();
+#endif
+    if(!au)format=new juce::VST3PluginFormat();
+    if(!format){std::cerr<<"Requested format unavailable"<<std::endl;return 2;}
     manager.addFormat(format);
     juce::OwnedArray<juce::PluginDescription> descriptions;
     format->findAllTypesForFile(descriptions,path.getFullPathName());
-    if(descriptions.size()!=1){std::cerr<<"Expected exactly one VST3 instrument class; found "<<descriptions.size()<<std::endl;return 1;}
+    if(descriptions.size()!=1){std::cerr<<"Expected exactly one instrument class; found "<<descriptions.size()<<std::endl;return 1;}
     juce::String error;
     auto instance=manager.createPluginInstance(*descriptions[0],sampleRate,blockSize,error);
     if(!instance){std::cerr<<"Instantiation failed: "<<error<<std::endl;return 1;}
     bool ok=true;
     auto check=[&](bool result,const char* message){std::cout<<(result?"PASS ":"FAIL ")<<message<<std::endl;ok=ok&&result;};
-    check(descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->getTotalNumOutputChannels()==2&&instance->acceptsMidi(),"real VST3 instrument topology and MIDI input");
+    check(descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->getTotalNumOutputChannels()==2&&instance->acceptsMidi(),"real hosted instrument topology and MIDI input");
     if(!ok)return 1;
     instance->setNonRealtime(true);
     instance->prepareToPlay(sampleRate,blockSize);
-    check(renderReference(*instance,false),"real VST3 MIDI offset, stereo PCM and tail silence");
+    check(renderReference(*instance,false),"real hosted MIDI offset, stereo PCM and tail silence");
     juce::AudioProcessorParameter* mute=nullptr;
     for(auto* p:instance->getParameters())if(p->getName(128)=="Grosse caisse Mute"){mute=p;break;}
     check(mute!=nullptr,"host discovers exported kick mute parameter");
     if(mute){
         mute->setValueNotifyingHost(1.f);
-        check(renderReference(*instance,true),"host automation mutes actual VST3 output");
+        check(renderReference(*instance,true),"host automation mutes actual plugin output");
         juce::MemoryBlock state;instance->getStateInformation(state);
-        check(state.getSize()>0,"host retrieves nonempty VST3 state");
+        check(state.getSize()>0,"host retrieves nonempty plugin state");
         mute->setValueNotifyingHost(0.f);
         check(renderReference(*instance,false),"host automation restores unmuted output");
         // New independent instance checks the serialized state rather than cached parameter state.
         auto restored=manager.createPluginInstance(*descriptions[0],sampleRate,blockSize,error);
-        check(restored!=nullptr,"second VST3 instance created");
+        check(restored!=nullptr,"second independent plugin instance created");
         if(restored&&state.getSize()>0){
             restored->setNonRealtime(true);
             restored->setStateInformation(state.getData(),(int)state.getSize());
             restored->prepareToPlay(sampleRate,blockSize);
-            check(renderReference(*restored,true),"saved VST3 state restores actual muted PCM in new instance");
+            check(renderReference(*restored,true),"saved plugin state restores actual muted PCM in new instance");
             restored->releaseResources();
         }
     }
     instance->releaseResources();
-    std::cout<<(ok?"VST3 HOST AUDIT PASS":"VST3 HOST AUDIT FAIL")<<std::endl;
+    std::cout<<label<<(ok?" HOST AUDIT PASS":" HOST AUDIT FAIL")<<std::endl;
     return ok?0:1;
 }

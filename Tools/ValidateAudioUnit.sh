@@ -2,9 +2,11 @@
 # GitHub-hosted macOS runner only. Never installs onto a user's physical Mac.
 set -euo pipefail
 src="${1:?Audio Unit bundle path required}"
+host="${2:?External host audit executable required}"
 dest="/Library/Audio/Plug-Ins/Components/La Batterie.component"
 : > au-registration.txt
 : > auval-audit.txt
+: > au-host-audit.txt
 exec > >(tee -a au-registration.txt) 2>&1
 echo "Runner architecture: $(uname -m)"
 # Verify the actual generated Info.plist before touching the component registry.
@@ -67,3 +69,7 @@ echo "AU REGISTRATION PASS"
 # Strict native validation: neither a successful scan nor a VST3 pass substitutes for this.
 /usr/bin/auval -v aumu Lbat Lbms 2>&1 | tee auval-audit.txt
 grep -q 'AU VALIDATION SUCCEEDED' auval-audit.txt
+# Use the same registered bundle while the temporary installation is still alive.
+# The separate host creates its own isolated synthetic bank and verifies real MIDI/PCM/state.
+"$host" "$dest" 2>&1 | tee au-host-audit.txt
+grep -q '^AU HOST AUDIT PASS' au-host-audit.txt

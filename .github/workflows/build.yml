@@ -142,7 +142,7 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 5
         shell: bash
-        run: bash Tools/ValidateAudioUnit.sh "build/LaBatterie_artefacts/Release/AU/La Batterie.component"
+        run: bash Tools/ValidateAudioUnit.sh "build/LaBatterie_artefacts/Release/AU/La Batterie.component" "./build/LaBatterieHostAudit_artefacts/Release/LaBatterieHostAudit"
       - name: Upload AU registration and validation evidence
         if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
@@ -151,6 +151,7 @@ jobs:
           path: |
             au-registration.txt
             auval-audit.txt
+            au-host-audit.txt
           if-no-files-found: warn
 
   paired_control:

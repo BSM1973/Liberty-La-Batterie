@@ -57,3 +57,10 @@ Both builds compiled. The external VST3 host passed all eight assertions on each
 
 ## Run 46653196533 — AU audit command error
 Both platform builds, external VST3 checks and standard short audio audits passed. The generated AU Info.plist contains the expected aumu/Lbat/Lbms component and La_BatterieAUFactory. The file utility confirmed a Mach-O 64-bit ARM64 bundle. The Xcode 16.4 cctools lipo command failed because the filename followed `-verify_arch arm64` and was interpreted as another architecture name. Its own usage specifies `lipo <input_file> <command>`. Fix the input-first order and log the detected architecture. The original component registration failure is not yet resolved: installation and AUVAL were not reached in this run. Preserve all strict gates and unchanged production DSP. Rerun functional workflow.
+
+
+## Run 46660670147 — native Audio Unit validation confirmed
+Both builds and both functional jobs passed. External VST3 host tests passed on macOS and Windows. AU architecture ARM64 and registry discovery passed; native Apple AUVAL reported AU VALIDATION SUCCEEDED. Functional audits each reported 135 PASS checks, 256 exact stream identities, 56250 blocks, zero underruns and read errors, all 30 rate/buffer combinations. macOS functional timing still observed three overruns (52.054541 ms peak); strict realtime certification remains open. No physical Metal-bank or commercial DAW qualification.
+
+## Hosted AU audio and state reference
+Extend the independent host executable with JUCE Audio Unit hosting on Apple platforms. Use the existing registered temporary .component after successful AUVAL and before cleanup, discover its actual instrument class, instantiate, verify MIDI onset offset, exact stereo PCM and silence, host mute automation and independent instance restoration. Retain all VST3 tests. Separate AU host evidence and failure gate; AUVAL remains mandatory. No production DSP change. No physical Mac operation. Strict temporal certification and actual acoustic bank qualification remain open.

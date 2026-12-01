@@ -49,3 +49,5 @@ Audit-only deterministic bank replacement control holds a decoded old-epoch page
 Voice recycling audit checks 64 simultaneous voices, the 65th onset, bulk replacement during streaming and wrapped voice reuse against an independent stereo reference. Audit-only; production unchanged.
 
 External wrapper audit: separate VST3 host executable instantiates the actual compiled binary on macOS and Windows, tests MIDI/stereo PCM, exported mute automation and independent instance state restore. macOS also runs native auval against a temporary runner copy. No release certification claim.
+
+On macOS the external host audit also runs against the temporarily registered AU after successful native AUVAL, checking MIDI/PCM, exported mute automation and independent instance state restoration. AUVAL remains a separate required gate.
