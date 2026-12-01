@@ -37,3 +37,5 @@ v0.3.5.14: matched 600-second streaming and RAM controls on one hosted macOS run
 
 
 Functional qualification (audit-only, production v0.3.5.14 frozen): 600 seconds of virtual sample-clock playback through the asynchronous realtime render path, 256 takes, eight velocities, 28.8 million stereo frames compared against an independent analytic reference. Audit harness waits for pending pages between callbacks with a bounded watchdog; no wait added to production callback. This is intentionally not paced wall-clock certification. All missing pages, decode errors, incorrect PCM and watchdog failures remain fatal; callback timing anomalies are separately reported here. The original strict paced 60-minute job remains unchanged, mandatory for final certification, and is not inferred from functional success. No manual Terminal action required to run the hosted functional control. No phase progression based on functional checks alone.
+
+Functional audit now uses distinct stereo position-coded waveforms and verifies the exact velocity-layer/round-robin stream ID at every MIDI onset. Production v0.3.5.14 unchanged; strict realtime qualification remains open.
