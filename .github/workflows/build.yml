@@ -22,10 +22,10 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.13-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
             args: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.13-Windows-x64
+            artifact: La-Batterie-v0.3.5.14-Windows-x64
             args: "-A x64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -82,21 +82,21 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  ram_control:
-    name: macOS 10-minute paced RAM control
+  paired_control:
+    name: macOS matched streaming and RAM controls (10 min each)
     needs: build
-    # This is a separate diagnostic, not a streaming certification.
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ram-control]')
+    # Same VM and compiled audit binary, independent processes, sequential tests.
+    # Preserve failures; always collect the RAM control if executable extraction succeeded.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[paired-control]')
     runs-on: macos-15
-    timeout-minutes: 25
-    env:
-      LB_EXTENDED_AUDIT: 'ram-control'
+    timeout-minutes: 40
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: La-Batterie-v0.3.5.13-macOS-ARM64-audit-runner
+          name: La-Batterie-v0.3.5.14-macOS-ARM64-audit-runner
           path: audit-package
       - name: Restore exact compiled audit executable
+        id: restore
         shell: bash
         run: |
           mkdir -p audit-runner
@@ -108,16 +108,33 @@ jobs:
           uname -m
           sysctl hw.ncpu hw.memsize
           vm_stat
-      - name: Paced RAM-only reference (600 seconds)
+      - name: Matched streaming reference (600 seconds)
+        env:
+          LB_EXTENDED_AUDIT: 'stream-control'
+        run: ./audit-runner/LaBatterieVisualAudit stream-control-audit
+      - name: Capture intermediate VM statistics
+        if: always()
+        run: vm_stat
+      - name: Matched RAM-only reference (600 seconds)
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        env:
+          LB_EXTENDED_AUDIT: 'ram-control'
         run: ./audit-runner/LaBatterieVisualAudit ram-control-audit
       - name: Capture final VM statistics
         if: always()
         run: vm_stat
-      - name: Upload RAM control evidence
+      - name: Upload paired streaming evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: La-Batterie-v0.3.5.13-macOS-RAM-control
+          name: La-Batterie-v0.3.5.14-macOS-matched-stream
+          path: stream-control-audit/
+          if-no-files-found: warn
+      - name: Upload paired RAM evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.14-macOS-matched-RAM
           path: ram-control-audit/
           if-no-files-found: warn
 
@@ -131,9 +148,9 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: La-Batterie-v0.3.5.13-macOS-ARM64
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
           - os: windows-2022
-            artifact: La-Batterie-v0.3.5.13-Windows-x64
+            artifact: La-Batterie-v0.3.5.14-Windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     env:

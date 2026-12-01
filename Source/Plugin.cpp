@@ -1072,13 +1072,15 @@ static bool auditAudio(const juce::File& out){
         auto sfz=root.getChildFile("fixed-vel.sfz");sfz.replaceWithText("<region> key=36 sample=36.wav amp_veltrack=0");
         check(disk.importSource(sfz,false)==1,"SFZ amp_veltrack=0 import");disk.prepareToPlay(48000,64);juce::AudioBuffer<float> x(2,64);juce::MidiBuffer m;m.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)10),0);disk.processBlock(x,m);check(std::abs(x.getSample(0,0)-.9f)<.0001f,"SFZ fixed velocity gain");
     }
-    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control")){
+    if(auto* extended=std::getenv("LB_EXTENDED_AUDIT");extended&&(std::string(extended)=="1"||std::string(extended)=="short"||std::string(extended)=="ram-control"||std::string(extended)=="stream-control")){
         const bool full=std::string(extended)=="1";
         const bool ramControl=std::string(extended)=="ram-control";
-        const int durationSeconds=full?3600:ramControl?600:60;
-        const int minimumBlocks=full?330000:ramControl?55000:5500;
-        const juce::String mode=full?"60 minute certification":ramControl?"10 minute paced RAM control":"60 second diagnostic";
-        const int takeCount=ramControl?32:256;
+        const bool streamControl=std::string(extended)=="stream-control";
+        const bool pairedControl=ramControl||streamControl;
+        const int durationSeconds=full?3600:pairedControl?600:60;
+        const int minimumBlocks=full?330000:pairedControl?55000:5500;
+        const juce::String mode=full?"60 minute certification":ramControl?"10 minute paced RAM control":streamControl?"10 minute matched streaming control":"60 second diagnostic";
+        const int takeCount=pairedControl?32:256;
         auto dir=root.getChildFile("large-bank");dir.createDirectory();
         const auto source=dir.getChildFile("source.wav");bool created=false;
         {juce::WavAudioFormat fmt;auto stream=std::make_unique<juce::FileOutputStream>(source);if(stream->openedOk()){std::unique_ptr<juce::AudioFormatWriter> writer(fmt.createWriterFor(stream.get(),48000,2u,24,juce::StringPairArray{},0));if(writer){stream.release();juce::AudioBuffer<float> block(2,48000);block.clear();for(int c=0;c<2;++c)for(int n=0;n<48000;++n)block.setSample(c,n,.01f);created=true;for(int n=0;n<30;++n)created=writer->writeFromAudioSampleBuffer(block,0,48000)&&created;}}}
@@ -1088,8 +1090,9 @@ static bool auditAudio(const juce::File& out){
         Processor disk(ramControl?dir:root.getChildFile("empty-large"));
         const bool imported=created&&(ramControl
             ? disk.sampleCount()==32&&disk.streamedSamples.load()==0&&disk.residentPcmBytes.load()==32ull*30*48000*2*sizeof(float)
-            : disk.importSource(dir,false)==1&&disk.sampleCount()==256&&disk.sourceFileBytes.load()>2000000000ull);
-        check(imported,ramControl?"32 long fully resident takes, zero streamed samples":"generated multi-gigabyte bank >2 GB, 256 takes");
+            : disk.importSource(dir,false)==1&&disk.sampleCount()==takeCount&&disk.streamedSamples.load()==takeCount
+              &&(streamControl?disk.residentPcmBytes.load()==32ull*(Processor::attackFrames+1)*2*sizeof(float):disk.sourceFileBytes.load()>2000000000ull));
+        check(imported,ramControl?"32 long fully resident takes, zero streamed samples":streamControl?"32 matched long streamed takes":"generated multi-gigabyte bank >2 GB, 256 takes");
         if(imported){
             disk.prepareToPlay(48000,512);disk.auditDetailed=true;juce::AudioBuffer<float> b(2,512);
             juce::MidiBuffer midi;midi.ensureSize(256);
@@ -1168,6 +1171,7 @@ static bool auditAudio(const juce::File& out){
             maxObservedRss=juce::jmax(maxObservedRss,finishResources.rssBytes);
             check(elapsed>=double(durationSeconds)&&blockIndex>=(std::uint64_t)minimumBlocks&&finite&&nonzeroBlocks==blockIndex&&disk.streamUnderruns.load()==0&&disk.deadlineMisses.load()==0,mode+": paced large bank stability, nonzero finite PCM, zero underruns and deadline misses");
             if(ramControl)check(disk.streamedSamples.load()==0&&disk.streamReads.load()==0&&disk.offlineReads.load()==0&&disk.peakVoices.load()>=57,"paced RAM control used long polyphonic PCM without disk decoding");
+            if(streamControl)check(disk.streamedSamples.load()==32&&disk.streamReads.load()>0&&disk.offlineReads.load()==0&&disk.peakVoices.load()>=57,"matched streaming control used long polyphonic PCM with asynchronous disk decoding");
             check(startResources.ok&&finishResources.ok,"native process CPU and RSS measurement available");
             const double cpuSeconds=finishResources.cpuSeconds-startResources.cpuSeconds;
             report+="native process resources: wall seconds="+juce::String(elapsed,3)+" CPU seconds="+juce::String(cpuSeconds,3)+" mean CPU percent (one core=100)="+juce::String(100.0*cpuSeconds/elapsed,3)+" initial RSS bytes="+juce::String((juce::int64)startResources.rssBytes)+" sampled peak RSS bytes="+juce::String((juce::int64)maxObservedRss)+" final RSS bytes="+juce::String((juce::int64)finishResources.rssBytes)+" lifetime peak RSS bytes="+juce::String((juce::int64)finishResources.peakRssBytes)+" nonzero blocks="+juce::String((juce::int64)nonzeroBlocks)+"\n";

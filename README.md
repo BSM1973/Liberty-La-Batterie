@@ -31,3 +31,6 @@ v0.3.5.12: cache per-slot gain and pan coefficients across render segments, inva
 
 
 v0.3.5.13: audit-only paced RAM control (10 minutes, 32 fully resident 30s stereo takes, same MIDI cadence and 48kHz/512-frame callback, no stream decoding), macOS runner information and VM counters. The standard streaming diagnostic and strict 60-minute certification criteria are unchanged. RAM control is not a streaming certification. No new production DSP or reader changes. Phase 0.3.5 remains blocked pending full certification and real sample validation; a green diagnostic alone cannot authorize phase 0.3.6.
+
+
+v0.3.5.14: matched 600-second streaming and RAM controls on one hosted macOS runner, same compiled audit binary and synthetic 32-take fixture, separate sequential processes. Stream control verifies 32 streamed samples and exact attack preload; RAM verifies zero streamed samples. Both keep strict callback timing/underrun tests. RAM control still runs after a failed streaming control if the binary was extracted; failures are not suppressed. Timing and system load may vary within one VM. No changes to production DSP, reader, or UI. A successful paired control is diagnostic evidence only; full 60-minute certification remains required and pending.
