@@ -189,6 +189,7 @@ jobs:
     timeout-minutes: 25
     env:
       LB_HOST_PACED: '1'
+      LB_HOST_ENGINE_TRACE: '1'
       LB_HOST_PACED_SECONDS: ${{ contains(github.event.head_commit.message, '[host-endurance]') && '600' || '60' }}
     steps:
       - uses: actions/checkout@v4

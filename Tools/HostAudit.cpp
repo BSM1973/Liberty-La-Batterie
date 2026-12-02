@@ -238,6 +238,7 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
     juce::AudioBuffer<float> audio(2,longBlock);juce::MidiBuffer midi;midi.ensureSize(256);
     int completed=0,misses=0,lateWakes=0,peakVoices=0;
     double peakNs=0.,peakWakeNs=0.,maxError=0.,peakEndToEndNs=0.;
+    int lastHostMissBlock=-1;double lastHostMissNs=0.;
     std::uint64_t peakThreadCpuNs=0,lateThreadCpuNs=0;int cpuMeasurements=0,endToEndMisses=0;
     bool correct=true;
 #if JUCE_MAC
@@ -271,7 +272,8 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
         const double ns=std::chrono::duration<double,std::nano>(ended-began).count();
         const double endToEndNs=std::chrono::duration<double,std::nano>(ended-due).count();
         peakEndToEndNs=std::max(peakEndToEndNs,endToEndNs);if(endToEndNs>budgetNs)++endToEndMisses;
-        peakNs=std::max(peakNs,ns);if(ns>budgetNs)++misses;
+        peakNs=std::max(peakNs,ns);
+        if(ns>budgetNs){++misses;lastHostMissBlock=block;lastHostMissNs=ns;}
 #if JUCE_MAC
         if(cpuOK&&threadCpu(cpuAfter)&&cpuAfter>=cpuBefore){
             const auto used=cpuAfter-cpuBefore;++cpuMeasurements;
@@ -314,7 +316,9 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
         <<" scheduling result="<<schedulingResult<<" native wait errors="<<waitErrors
         <<" end-to-end misses (observed)="<<endToEndMisses<<" peak end-to-end ns="<<peakEndToEndNs
         <<" thread CPU measurements="<<cpuMeasurements<<" peak approximate thread CPU ns="<<peakThreadCpuNs
-        <<" peak late approximate thread CPU ns="<<lateThreadCpuNs<<std::endl;
+        <<" peak late approximate thread CPU ns="<<lateThreadCpuNs
+        <<" last host missed block (zero-based)="<<lastHostMissBlock
+        <<" last host missed ns="<<lastHostMissNs<<std::endl;
     // Do not infer native device timing from this host-paced synthetic control.
     return correct&&completed==targetBlocks&&elapsed>=double(durationSeconds)&&peakVoices==63&&misses==0
         &&schedulingResult==0&&waitErrors==0;
@@ -464,6 +468,11 @@ int main(int argc,char** argv){
                 check(ready,"production host timing bank selected");
                 if(ready)check(runPacedControl(*timed,durationSeconds),"hosted production PCM and callback budget (not full realtime certification)");
                 timed->releaseResources();
+                // Destruction is deliberately bracketed so engine summary is
+                // attributable to the timed instance, not a discovery probe.
+                std::cout<<"TIMED ENGINE SUMMARY BEGIN"<<std::endl;
+                timed.reset();
+                std::cout<<"TIMED ENGINE SUMMARY END"<<std::endl;
             }
         }
     }

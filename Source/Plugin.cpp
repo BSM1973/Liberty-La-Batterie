@@ -101,6 +101,8 @@ public:
     std::atomic<int> streamedSamples{0};
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
     std::atomic<int> peakVoices{0};
+    // Rare-event correlation: written only on an existing deadline miss.
+    std::atomic<std::uint64_t> lastEngineMissBlock{0},lastEngineMissFrame{0},lastEngineMissNs{0};
     std::atomic<std::uint64_t> decodedCacheHits{0},vectorMixedFrames{0},deadlineThreadCpuNs{0},deadlineWallNs{0},deadlineCpuMeasured{0},deadlineLockWaitNs{0},deadlineRenderNs{0},deadlineMidiNs{0};
 #if defined(LB_VISUAL_AUDIT)
     // Written by the callback only, read by the audit after the audio thread has joined.
@@ -169,7 +171,27 @@ public:
             if(path.isNotEmpty()&&juce::File::isAbsolutePath(path))requestImport(juce::File(path),false);
         }
     }
-    ~Processor()override{if(importWorker.joinable())importWorker.join();stopStream.store(true);if(streamWorker.joinable())streamWorker.join();}
+    ~Processor()override{
+        if(importWorker.joinable())importWorker.join();
+        stopStream.store(true);if(streamWorker.joinable())streamWorker.join();
+        // Optional hosted-CI correlation only, after the host stops rendering.
+        // Never log, allocate, or write a file from processBlock.
+        if(const auto* trace=std::getenv("LB_HOST_ENGINE_TRACE");trace&&std::string(trace)=="1"){
+            std::cout<<"ENGINE CALLBACK SUMMARY: blocks="<<callbackBlocks.load()
+                <<" frames="<<publishedAudioFrame.load()
+                <<" peak ns="<<peakCallbackNanos.load()
+                <<" misses="<<deadlineMisses.load()
+                <<" missed wall ns sum="<<deadlineWallNs.load()
+                <<" last missed block="<<lastEngineMissBlock.load()
+                <<" last missed frame end="<<lastEngineMissFrame.load()
+                <<" last missed ns="<<lastEngineMissNs.load()
+                <<" stream underruns="<<streamUnderruns.load()
+                <<" read failures="<<pageReadFailures.load()
+                <<" stream reads="<<streamReads.load()
+                <<" decoded cache hits="<<decodedCacheHits.load()
+                <<" peak voices="<<peakVoices.load()<<std::endl;
+        }
+    }
     int midiNote(int slot)const noexcept{return (int)noteMap[slot]->load();}
     void setMidiNote(int slot,int note){if(slot>=0&&slot<slots)if(auto* p=state.getParameter(id("note",slot)))p->setValueNotifyingHost(p->convertTo0to1((float)juce::jlimit(0,127,note)));}
     // -2 idle, -1 decoding, 0 failed, 1..16 loaded. Worker owns its file input.
@@ -420,6 +442,9 @@ public:
         audioFrameClock+=(std::uint64_t)b.getNumSamples();publishedAudioFrame.store(audioFrameClock,std::memory_order_relaxed);
         const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();callbackBlocks.fetch_add(1,std::memory_order_relaxed);callbackNanos.fetch_add(ns,std::memory_order_relaxed);auto peak=peakCallbackNanos.load(std::memory_order_relaxed);if(ns>peak)peakCallbackNanos.store(ns,std::memory_order_relaxed);if(!isNonRealtime()&&ns>double(b.getNumSamples())*1.0e9/rate){
             deadlineMisses.fetch_add(1,std::memory_order_relaxed);deadlineWallNs.fetch_add(ns,std::memory_order_relaxed);
+            lastEngineMissBlock.store(callbackBlocks.load(std::memory_order_relaxed),std::memory_order_relaxed);
+            lastEngineMissFrame.store(audioFrameClock,std::memory_order_relaxed);
+            lastEngineMissNs.store(ns,std::memory_order_relaxed);
 #if defined(LB_VISUAL_AUDIT)
             deadlineLockWaitNs.fetch_add(lockNs,std::memory_order_relaxed);
             deadlineMidiNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(renderStart-midiStart).count(),std::memory_order_relaxed);
