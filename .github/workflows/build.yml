@@ -369,6 +369,51 @@ jobs:
           path: Qualification-La-Batterie-macOS-ARM64.zip
           if-no-files-found: error
 
+  acoustic_control:
+    name: Acoustic reference PCM (${{ matrix.os }})
+    needs: build
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[acoustic-control]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
+            executable: LaBatterieVisualAudit
+          - os: windows-2022
+            artifact: La-Batterie-v0.3.5.14-Windows-x64
+            executable: LaBatterieVisualAudit.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-package
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify pinned CC BY acoustic recordings
+        run: python Tools/FetchAcousticReference.py acoustic-source
+      - name: Restore and test exact audit binary
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+          ./audit-runner/${{ matrix.executable }} --acoustic-only "$PWD/acoustic-source" "$PWD/acoustic-report"
+      - name: Preserve reports and attribution only (no audio)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-acoustic-reference
+          path: |
+            acoustic-report/acoustic-audit.txt
+            acoustic-source/provenance.json
+            acoustic-source/README.txt
+            acoustic-source/LICENSE.txt
+          if-no-files-found: warn
+
   certification:
     name: Endurance 60 min (${{ matrix.os }})
     needs: build

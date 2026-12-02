@@ -1,0 +1,201 @@
+{
+  "source": "freepats/muldjordkit",
+  "commit": "719fe72bc6693b94f1229674e202881145ab44ed",
+  "license": "CC BY 4.0",
+  "attribution": "Lars Muldjord / DrumGizmo.org; FreePats stereo adaptation by Roberto. Drum samples provided by DrumGizmo.org.",
+  "files": [
+    {
+      "name": "36_v001_rr01",
+      "path": "samples/KdrumL/2-KdrumL.flac",
+      "sha": "affa1db436dc109d79cd0828e50d1e83e9f2b3f5",
+      "bytes": 151934,
+      "sourceMidi": 48,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "36_v001_rr02",
+      "path": "samples/KdrumL/4-KdrumL.flac",
+      "sha": "ac2cf557e2556f552dd8a29753bd77b99f5fed60",
+      "bytes": 137596,
+      "sourceMidi": 48,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "36_v080_rr01",
+      "path": "samples/KdrumL/21-KdrumL.flac",
+      "sha": "6b1423490de70dfa3b35fc9c48be8aaf055afa1a",
+      "bytes": 231578,
+      "sourceMidi": 48,
+      "sourceVelocity": [
+        123,
+        127
+      ]
+    },
+    {
+      "name": "36_v080_rr02",
+      "path": "samples/KdrumL/23-KdrumL.flac",
+      "sha": "8461c5692acd4935f9674f245ef2f92a4742a74b",
+      "bytes": 183037,
+      "sourceMidi": 48,
+      "sourceVelocity": [
+        123,
+        127
+      ]
+    },
+    {
+      "name": "38_v001_rr01",
+      "path": "samples/Snare1/5-Snare.flac",
+      "sha": "1df79ed23789aa2545bfa761aeb86d331d272d20",
+      "bytes": 178766,
+      "sourceMidi": 50,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "38_v001_rr02",
+      "path": "samples/Snare1/10-Snare.flac",
+      "sha": "56ee5d4e0f88031b77021e924e3ce74988a9efb8",
+      "bytes": 184583,
+      "sourceMidi": 50,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "38_v080_rr01",
+      "path": "samples/Snare1/51-Snare.flac",
+      "sha": "85eb450f51a9331be31a0f47f16a6bfa4d401601",
+      "bytes": 291806,
+      "sourceMidi": 50,
+      "sourceVelocity": [
+        122,
+        127
+      ]
+    },
+    {
+      "name": "38_v080_rr02",
+      "path": "samples/Snare1/53-Snare.flac",
+      "sha": "1314425330f4d6eaceefba1b4bad155bc945447e",
+      "bytes": 294309,
+      "sourceMidi": 50,
+      "sourceVelocity": [
+        122,
+        127
+      ]
+    },
+    {
+      "name": "42_v001_rr01",
+      "path": "samples/HihatClosed/1-HihatClosed.flac",
+      "sha": "c60fb9e6d112bfe25b8ff0ec30df83e06095fb16",
+      "bytes": 58407,
+      "sourceMidi": 52,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "42_v001_rr02",
+      "path": "samples/HihatClosed/3-HihatClosed.flac",
+      "sha": "34249ec5e6cab2d09d3094e37ae7e5e2b2104114",
+      "bytes": 96547,
+      "sourceMidi": 52,
+      "sourceVelocity": [
+        0,
+        8
+      ]
+    },
+    {
+      "name": "42_v080_rr01",
+      "path": "samples/HihatClosed/26-HihatClosed.flac",
+      "sha": "ad7968101a7e38896d2e5082e1d60c90d9323b79",
+      "bytes": 86412,
+      "sourceMidi": 52,
+      "sourceVelocity": [
+        122,
+        127
+      ]
+    },
+    {
+      "name": "42_v080_rr02",
+      "path": "samples/HihatClosed/27-HihatClosed.flac",
+      "sha": "160a0c80748202ab064c9a2c740d6691f44ad5fc",
+      "bytes": 96677,
+      "sourceMidi": 52,
+      "sourceVelocity": [
+        122,
+        127
+      ]
+    },
+    {
+      "name": "49_v001_rr01",
+      "path": "samples/CrashL/1-CrashL.flac",
+      "sha": "d351b6421e35b08936e0d687812443c1e28e5bc1",
+      "bytes": 1046905,
+      "sourceMidi": 58,
+      "sourceVelocity": [
+        0,
+        15
+      ]
+    },
+    {
+      "name": "49_v001_rr02",
+      "path": "samples/CrashL/2-CrashL.flac",
+      "sha": "362939b545dc20f11ed15751463a489eaacf8074",
+      "bytes": 1097057,
+      "sourceMidi": 58,
+      "sourceVelocity": [
+        0,
+        15
+      ]
+    },
+    {
+      "name": "49_v080_rr01",
+      "path": "samples/CrashL/7-CrashL.flac",
+      "sha": "c9daa1ccf73b1eb4035555de819a99a048595a3f",
+      "bytes": 1189192,
+      "sourceMidi": 58,
+      "sourceVelocity": [
+        90,
+        127
+      ]
+    },
+    {
+      "name": "49_v080_rr02",
+      "path": "samples/CrashL/8-CrashL.flac",
+      "sha": "8d503ba463aabec1412f3bf1a62af224c244173d",
+      "bytes": 1131501,
+      "sourceMidi": 58,
+      "sourceVelocity": [
+        90,
+        127
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "path": "README.txt",
+      "sha": "76f96f9ec9781c256d4ecdf83f3e264754c9e339",
+      "bytes": 3555
+    },
+    {
+      "path": "LICENSE.txt",
+      "sha": "da6ab6cc8f333d7e89a99812866df8f24374d47c",
+      "bytes": 18657
+    },
+    {
+      "path": "MuldjordKit 20201018.sfz",
+      "sha": "416135718b8c67a6ff2b56cec18b376852850e97",
+      "bytes": 67628
+    }
+  ]
+}
