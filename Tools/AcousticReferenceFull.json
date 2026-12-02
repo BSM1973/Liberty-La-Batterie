@@ -1,0 +1,1579 @@
+{
+  "source": "freepats/muldjordkit",
+  "commit": "719fe72bc6693b94f1229674e202881145ab44ed",
+  "license": "CC BY 4.0",
+  "attribution": "Lars Muldjord / DrumGizmo.org; FreePats stereo adaptation by Roberto. Drum samples provided by DrumGizmo.org.",
+  "groups": [
+    {
+      "group": "KdrumL",
+      "note": 36,
+      "files": [
+        {
+          "path": "samples/KdrumL/2-KdrumL.flac",
+          "sha": "affa1db436dc109d79cd0828e50d1e83e9f2b3f5",
+          "bytes": 151934,
+          "name": "36_v001_rr01.flac"
+        },
+        {
+          "path": "samples/KdrumL/4-KdrumL.flac",
+          "sha": "ac2cf557e2556f552dd8a29753bd77b99f5fed60",
+          "bytes": 137596,
+          "name": "36_v001_rr02.flac"
+        },
+        {
+          "path": "samples/KdrumL/6-KdrumL.flac",
+          "sha": "32822279118ce5d96da8ec288e3b3777c9cc1ff7",
+          "bytes": 151761,
+          "name": "36_v001_rr03.flac"
+        },
+        {
+          "path": "samples/KdrumL/8-KdrumL.flac",
+          "sha": "174dd6c3410d6d3a947a34c1aa84827783c145fb",
+          "bytes": 174752,
+          "name": "36_v001_rr04.flac"
+        },
+        {
+          "path": "samples/KdrumL/10-KdrumL.flac",
+          "sha": "4065e02e1abe3fda8a4ddb7f894f9b6c70dff674",
+          "bytes": 178216,
+          "name": "36_v001_rr05.flac"
+        },
+        {
+          "path": "samples/KdrumL/12-KdrumL.flac",
+          "sha": "c4b7771d54a91c45a31b5026bec3c2ceaa8e89a6",
+          "bytes": 162750,
+          "name": "36_v001_rr06.flac"
+        },
+        {
+          "path": "samples/KdrumL/13-KdrumL.flac",
+          "sha": "6c763f48bebf64a0753c02ff921a27438d6fe3d1",
+          "bytes": 178158,
+          "name": "36_v001_rr07.flac"
+        },
+        {
+          "path": "samples/KdrumL/15-KdrumL.flac",
+          "sha": "b9a82489d5e6da626ca98920be6a7e955edbca76",
+          "bytes": 218761,
+          "name": "36_v001_rr08.flac"
+        },
+        {
+          "path": "samples/KdrumL/16-KdrumL.flac",
+          "sha": "9ea370490d043020c347702c2062f2ec469affdf",
+          "bytes": 173056,
+          "name": "36_v001_rr09.flac"
+        },
+        {
+          "path": "samples/KdrumL/17-KdrumL.flac",
+          "sha": "5add21fd63ca17b2a5938914671d720a5aae00ac",
+          "bytes": 174887,
+          "name": "36_v001_rr10.flac"
+        },
+        {
+          "path": "samples/KdrumL/19-KdrumL.flac",
+          "sha": "f1ae615d420abc33858e9161692e3d2b20e4ff85",
+          "bytes": 161157,
+          "name": "36_v001_rr11.flac"
+        },
+        {
+          "path": "samples/KdrumL/20-KdrumL.flac",
+          "sha": "04b71213dce6a6ad759b67acc46d44d6fe87f792",
+          "bytes": 200547,
+          "name": "36_v001_rr12.flac"
+        },
+        {
+          "path": "samples/KdrumL/21-KdrumL.flac",
+          "sha": "6b1423490de70dfa3b35fc9c48be8aaf055afa1a",
+          "bytes": 231578,
+          "name": "36_v001_rr13.flac"
+        },
+        {
+          "path": "samples/KdrumL/23-KdrumL.flac",
+          "sha": "8461c5692acd4935f9674f245ef2f92a4742a74b",
+          "bytes": 183037,
+          "name": "36_v001_rr14.flac"
+        },
+        {
+          "path": "samples/KdrumL/24-KdrumL.flac",
+          "sha": "9993997ee4e16945bdeba146ba5f5b619fd10b72",
+          "bytes": 214852,
+          "name": "36_v001_rr15.flac"
+        },
+        {
+          "path": "samples/KdrumL/25-KdrumL.flac",
+          "sha": "dfb26319be9c854fe1fa0e8df47f9e9e0a861012",
+          "bytes": 178260,
+          "name": "36_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "KdrumR",
+      "note": 36,
+      "files": [
+        {
+          "path": "samples/KdrumR/3-KdrumR.flac",
+          "sha": "fe85917b5cfc234a3a8571546792b67855c25d93",
+          "bytes": 134200,
+          "name": "36_v001_rr01.flac"
+        },
+        {
+          "path": "samples/KdrumR/5-KdrumR.flac",
+          "sha": "397ae2fc6f189af59a5a5061f178bfc3155e0b5a",
+          "bytes": 136410,
+          "name": "36_v001_rr02.flac"
+        },
+        {
+          "path": "samples/KdrumR/7-KdrumR.flac",
+          "sha": "e864d3db67d2640b24d8b947c06f1b1a41bf66a0",
+          "bytes": 221541,
+          "name": "36_v001_rr03.flac"
+        },
+        {
+          "path": "samples/KdrumR/9-KdrumR.flac",
+          "sha": "f1d6b4eb17fcfd21d68878915a41b14debdddfef",
+          "bytes": 201432,
+          "name": "36_v001_rr04.flac"
+        },
+        {
+          "path": "samples/KdrumR/11-KdrumR.flac",
+          "sha": "8c5ff364b44058745315efe91ce04ed0bb325f12",
+          "bytes": 181747,
+          "name": "36_v001_rr05.flac"
+        },
+        {
+          "path": "samples/KdrumR/13-KdrumR.flac",
+          "sha": "4fc2c3a63aa3e7799e3f7f1543d027df22cf1e8f",
+          "bytes": 177942,
+          "name": "36_v001_rr06.flac"
+        },
+        {
+          "path": "samples/KdrumR/15-KdrumR.flac",
+          "sha": "ac39c313c96dd1def4733c41071e2c3e824cb9b4",
+          "bytes": 169736,
+          "name": "36_v001_rr07.flac"
+        },
+        {
+          "path": "samples/KdrumR/16-KdrumR.flac",
+          "sha": "c4cc37cdd698440731a9db01ea7d40e30e5a5bac",
+          "bytes": 195776,
+          "name": "36_v001_rr08.flac"
+        },
+        {
+          "path": "samples/KdrumR/17-KdrumR.flac",
+          "sha": "856954a7309f4021f6e2542b707a69616030701f",
+          "bytes": 175381,
+          "name": "36_v001_rr09.flac"
+        },
+        {
+          "path": "samples/KdrumR/19-KdrumR.flac",
+          "sha": "88e436cb3a17f620700b1b4f5d355a3b25d6f74a",
+          "bytes": 217341,
+          "name": "36_v001_rr10.flac"
+        },
+        {
+          "path": "samples/KdrumR/20-KdrumR.flac",
+          "sha": "f0cbe936e9516b5f7d32c663405b860dbad8fab6",
+          "bytes": 198255,
+          "name": "36_v001_rr11.flac"
+        },
+        {
+          "path": "samples/KdrumR/21-KdrumR.flac",
+          "sha": "23e76cbcba884fb5fd8a927229f22323ffe061a8",
+          "bytes": 218446,
+          "name": "36_v001_rr12.flac"
+        },
+        {
+          "path": "samples/KdrumR/23-KdrumR.flac",
+          "sha": "f3baa93a9aa831b6ccc14a29e9e3772e76e9ca14",
+          "bytes": 254908,
+          "name": "36_v001_rr13.flac"
+        },
+        {
+          "path": "samples/KdrumR/24-KdrumR.flac",
+          "sha": "96523642d20b9b4a00710abffd4927dcb18a1ad1",
+          "bytes": 223092,
+          "name": "36_v001_rr14.flac"
+        },
+        {
+          "path": "samples/KdrumR/25-KdrumR.flac",
+          "sha": "a3d841716e24d8e567dcc0d9950a6577aa5e671c",
+          "bytes": 244863,
+          "name": "36_v001_rr15.flac"
+        },
+        {
+          "path": "samples/KdrumR/26-KdrumR.flac",
+          "sha": "d379db072f99594286631c3228e16745bd8d92a5",
+          "bytes": 207671,
+          "name": "36_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "Snare1",
+      "note": 38,
+      "files": [
+        {
+          "path": "samples/Snare1/5-Snare.flac",
+          "sha": "1df79ed23789aa2545bfa761aeb86d331d272d20",
+          "bytes": 178766,
+          "name": "38_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Snare1/10-Snare.flac",
+          "sha": "56ee5d4e0f88031b77021e924e3ce74988a9efb8",
+          "bytes": 184583,
+          "name": "38_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Snare1/15-Snare.flac",
+          "sha": "f6c1854f1b948e2cd80ca63349fe1d36d64513b0",
+          "bytes": 231960,
+          "name": "38_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Snare1/20-Snare.flac",
+          "sha": "b52c133b668c4bba7c4f632ad4ffd046c83a63d6",
+          "bytes": 203202,
+          "name": "38_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Snare1/25-Snare.flac",
+          "sha": "8c212756bfc766c27f190b687fc03eaac2a073b7",
+          "bytes": 257882,
+          "name": "38_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Snare1/30-Snare.flac",
+          "sha": "895136617f0391e57b36013a4c50e1f62a66a728",
+          "bytes": 242481,
+          "name": "38_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Snare1/33-Snare.flac",
+          "sha": "fa7d33cc85712ab9f06b586390338fa38a34e6ae",
+          "bytes": 264216,
+          "name": "38_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Snare1/36-Snare.flac",
+          "sha": "780fa1f3de30f3dd8c5fe5e2a064f7208eb2cac5",
+          "bytes": 264135,
+          "name": "38_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Snare1/39-Snare.flac",
+          "sha": "f3d7891d9d28a33f115469770a8478a721d9df34",
+          "bytes": 284021,
+          "name": "38_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Snare1/42-Snare.flac",
+          "sha": "242b95b64ca607ee15b8f817f31b962b63e537a9",
+          "bytes": 293521,
+          "name": "38_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Snare1/45-Snare.flac",
+          "sha": "6e16c2390625b7abccdc36905ed973e561a29e7d",
+          "bytes": 284545,
+          "name": "38_v001_rr11.flac"
+        },
+        {
+          "path": "samples/Snare1/48-Snare.flac",
+          "sha": "be63c4ffbc6cd5b8d6c5422dfd45dd67a2cc82fe",
+          "bytes": 267330,
+          "name": "38_v001_rr12.flac"
+        },
+        {
+          "path": "samples/Snare1/51-Snare.flac",
+          "sha": "85eb450f51a9331be31a0f47f16a6bfa4d401601",
+          "bytes": 291806,
+          "name": "38_v001_rr13.flac"
+        },
+        {
+          "path": "samples/Snare1/53-Snare.flac",
+          "sha": "1314425330f4d6eaceefba1b4bad155bc945447e",
+          "bytes": 294309,
+          "name": "38_v001_rr14.flac"
+        },
+        {
+          "path": "samples/Snare1/55-Snare.flac",
+          "sha": "5622b31e7a04b83e0c9b4f2457c56f92d53030fd",
+          "bytes": 324815,
+          "name": "38_v001_rr15.flac"
+        },
+        {
+          "path": "samples/Snare1/56-Snare.flac",
+          "sha": "d3300aff0d6d4745bd502552c2b6a7b77ea8a557",
+          "bytes": 333176,
+          "name": "38_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "Snare2",
+      "note": 38,
+      "files": [
+        {
+          "path": "samples/Snare2/5-Snare.flac",
+          "sha": "da6d7d96d993d2e367fc3d3319a7ea1a3c6bf3bf",
+          "bytes": 200809,
+          "name": "38_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Snare2/10-Snare.flac",
+          "sha": "de6f3a76084e1395bd2d1d4856461c30842f17da",
+          "bytes": 206871,
+          "name": "38_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Snare2/15-Snare.flac",
+          "sha": "e484531f3d1b004937a6c50d55d628e251c49233",
+          "bytes": 260295,
+          "name": "38_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Snare2/20-Snare.flac",
+          "sha": "16effdb335d089c62d7919789f0320d1941ad33a",
+          "bytes": 227424,
+          "name": "38_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Snare2/25-Snare.flac",
+          "sha": "52dcdf0b62c98cecf1c44e7a1e3321a1303b6de9",
+          "bytes": 289792,
+          "name": "38_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Snare2/30-Snare.flac",
+          "sha": "32cc554be411a17ae7819d515664a7c88d282667",
+          "bytes": 272098,
+          "name": "38_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Snare2/33-Snare.flac",
+          "sha": "887269272be29515f89bdbf17c74d1b923b2c361",
+          "bytes": 296084,
+          "name": "38_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Snare2/36-Snare.flac",
+          "sha": "092eaa4875c5b5cf61eb64b5b631ffe0477ff67a",
+          "bytes": 295738,
+          "name": "38_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Snare2/39-Snare.flac",
+          "sha": "4fde01ed8992d70cd8761ca79b26179db88c9e92",
+          "bytes": 318197,
+          "name": "38_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Snare2/42-Snare.flac",
+          "sha": "e9862c18b2c1a75ee2371bb84cdd326d5b5ad750",
+          "bytes": 328804,
+          "name": "38_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Snare2/45-Snare.flac",
+          "sha": "0069443d154c2af841f6e37a67bf22065bb72370",
+          "bytes": 319575,
+          "name": "38_v001_rr11.flac"
+        },
+        {
+          "path": "samples/Snare2/48-Snare.flac",
+          "sha": "03302bf72a361b4b30a091e6d46c06b94d900194",
+          "bytes": 299175,
+          "name": "38_v001_rr12.flac"
+        },
+        {
+          "path": "samples/Snare2/51-Snare.flac",
+          "sha": "4aadd92b0fdb17231ae09dcd0e412cef7d2f31b2",
+          "bytes": 327208,
+          "name": "38_v001_rr13.flac"
+        },
+        {
+          "path": "samples/Snare2/53-Snare.flac",
+          "sha": "9b4300d4c107ab345ea657a935edcf1e9305c760",
+          "bytes": 328978,
+          "name": "38_v001_rr14.flac"
+        },
+        {
+          "path": "samples/Snare2/55-Snare.flac",
+          "sha": "74b16119384af06bfc22ea54d2420e263383a09f",
+          "bytes": 363516,
+          "name": "38_v001_rr15.flac"
+        },
+        {
+          "path": "samples/Snare2/56-Snare.flac",
+          "sha": "14f98e0ca4ba39d22f953fa56d00be437957243e",
+          "bytes": 372862,
+          "name": "38_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "HihatClosed",
+      "note": 42,
+      "files": [
+        {
+          "path": "samples/HihatClosed/1-HihatClosed.flac",
+          "sha": "c60fb9e6d112bfe25b8ff0ec30df83e06095fb16",
+          "bytes": 58407,
+          "name": "42_v001_rr01.flac"
+        },
+        {
+          "path": "samples/HihatClosed/3-HihatClosed.flac",
+          "sha": "34249ec5e6cab2d09d3094e37ae7e5e2b2104114",
+          "bytes": 96547,
+          "name": "42_v001_rr02.flac"
+        },
+        {
+          "path": "samples/HihatClosed/5-HihatClosed.flac",
+          "sha": "de71d45ac027c28d16b7f4695cfaf290d7aa08b8",
+          "bytes": 66190,
+          "name": "42_v001_rr03.flac"
+        },
+        {
+          "path": "samples/HihatClosed/8-HihatClosed.flac",
+          "sha": "d4c5da8815dca90ba5764e65e84b7323b0a5f8c4",
+          "bytes": 94787,
+          "name": "42_v001_rr04.flac"
+        },
+        {
+          "path": "samples/HihatClosed/10-HihatClosed.flac",
+          "sha": "1fbd12639e3878455093079e007253ed67ca869e",
+          "bytes": 74462,
+          "name": "42_v001_rr05.flac"
+        },
+        {
+          "path": "samples/HihatClosed/12-HihatClosed.flac",
+          "sha": "d93f34373b3a97910382eb4187a75855e8bce021",
+          "bytes": 75995,
+          "name": "42_v001_rr06.flac"
+        },
+        {
+          "path": "samples/HihatClosed/14-HihatClosed.flac",
+          "sha": "89b5806334a02c6e92f71f49647d7b1c4defa266",
+          "bytes": 73623,
+          "name": "42_v001_rr07.flac"
+        },
+        {
+          "path": "samples/HihatClosed/16-HihatClosed.flac",
+          "sha": "07996437c0105a88ebd48481627ad505d91dbcdb",
+          "bytes": 98360,
+          "name": "42_v001_rr08.flac"
+        },
+        {
+          "path": "samples/HihatClosed/18-HihatClosed.flac",
+          "sha": "ad79ee0524cf4209351a2f71d223154fccf5979a",
+          "bytes": 80349,
+          "name": "42_v001_rr09.flac"
+        },
+        {
+          "path": "samples/HihatClosed/20-HihatClosed.flac",
+          "sha": "daff2717de9ee106e55088c299b23f63f2e19067",
+          "bytes": 89386,
+          "name": "42_v001_rr10.flac"
+        },
+        {
+          "path": "samples/HihatClosed/22-HihatClosed.flac",
+          "sha": "431aaf2187e5df264bf45bdbda1517ae94750483",
+          "bytes": 80273,
+          "name": "42_v001_rr11.flac"
+        },
+        {
+          "path": "samples/HihatClosed/24-HihatClosed.flac",
+          "sha": "52aa2a6a9736fdb0d7f178b6f7d15f1a592e2143",
+          "bytes": 90523,
+          "name": "42_v001_rr12.flac"
+        },
+        {
+          "path": "samples/HihatClosed/26-HihatClosed.flac",
+          "sha": "ad7968101a7e38896d2e5082e1d60c90d9323b79",
+          "bytes": 86412,
+          "name": "42_v001_rr13.flac"
+        },
+        {
+          "path": "samples/HihatClosed/27-HihatClosed.flac",
+          "sha": "160a0c80748202ab064c9a2c740d6691f44ad5fc",
+          "bytes": 96677,
+          "name": "42_v001_rr14.flac"
+        },
+        {
+          "path": "samples/HihatClosed/28-HihatClosed.flac",
+          "sha": "de9d3ed8b713f9aec575683df8dc5d9b78153109",
+          "bytes": 98848,
+          "name": "42_v001_rr15.flac"
+        },
+        {
+          "path": "samples/HihatClosed/29-HihatClosed.flac",
+          "sha": "2b112dab90531e8cad26ee00f62ee0dc197d1b49",
+          "bytes": 87966,
+          "name": "42_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "HihatOpen",
+      "note": 42,
+      "files": [
+        {
+          "path": "samples/HihatOpen/2-HihatOpen.flac",
+          "sha": "19965767a764a906c2f4ee49d5aa29129e9ec561",
+          "bytes": 149410,
+          "name": "42_v001_rr01.flac"
+        },
+        {
+          "path": "samples/HihatOpen/4-HihatOpen.flac",
+          "sha": "cb3ab6901fcc1eac85b2e60056c87338c67d58e0",
+          "bytes": 186715,
+          "name": "42_v001_rr02.flac"
+        },
+        {
+          "path": "samples/HihatOpen/6-HihatOpen.flac",
+          "sha": "3e1b4d122821c32cc873b301810b6a4e34d212da",
+          "bytes": 192684,
+          "name": "42_v001_rr03.flac"
+        },
+        {
+          "path": "samples/HihatOpen/8-HihatOpen.flac",
+          "sha": "70213f37b8941e66d3b9b838e049ef3e62d0d3f7",
+          "bytes": 219195,
+          "name": "42_v001_rr04.flac"
+        },
+        {
+          "path": "samples/HihatOpen/10-HihatOpen.flac",
+          "sha": "228f8a8c6df6b0f775c025daef5ae14f7b5e64a6",
+          "bytes": 192091,
+          "name": "42_v001_rr05.flac"
+        },
+        {
+          "path": "samples/HihatOpen/12-HihatOpen.flac",
+          "sha": "b8a811610420efd979b14db1222af9897af9fb7f",
+          "bytes": 266211,
+          "name": "42_v001_rr06.flac"
+        },
+        {
+          "path": "samples/HihatOpen/14-HihatOpen.flac",
+          "sha": "b62f9ecaabdd829ebe58905e81e8a4dcc2b026bb",
+          "bytes": 232890,
+          "name": "42_v001_rr07.flac"
+        },
+        {
+          "path": "samples/HihatOpen/16-HihatOpen.flac",
+          "sha": "31e045a9ea96302609d274d88204759e76355659",
+          "bytes": 228460,
+          "name": "42_v001_rr08.flac"
+        },
+        {
+          "path": "samples/HihatOpen/18-HihatOpen.flac",
+          "sha": "2323f502fbbd6153b00314a2fa473ce821921366",
+          "bytes": 231725,
+          "name": "42_v001_rr09.flac"
+        },
+        {
+          "path": "samples/HihatOpen/20-HihatOpen.flac",
+          "sha": "81fc636f286d849b10d63aab4a8b71ea7c086766",
+          "bytes": 273888,
+          "name": "42_v001_rr10.flac"
+        },
+        {
+          "path": "samples/HihatOpen/22-HihatOpen.flac",
+          "sha": "4c7331537c8df7ed757c9a4ed4980a9ccc82e288",
+          "bytes": 232663,
+          "name": "42_v001_rr11.flac"
+        },
+        {
+          "path": "samples/HihatOpen/24-HihatOpen.flac",
+          "sha": "e6d3c26c545986181a5b6187f74aa885a3ec7c28",
+          "bytes": 232343,
+          "name": "42_v001_rr12.flac"
+        },
+        {
+          "path": "samples/HihatOpen/26-HihatOpen.flac",
+          "sha": "90f650d6563106dc5c2d94774c87869098af1e35",
+          "bytes": 257694,
+          "name": "42_v001_rr13.flac"
+        },
+        {
+          "path": "samples/HihatOpen/28-HihatOpen.flac",
+          "sha": "f372a91511af7334e1858b646cb04e801ecaa578",
+          "bytes": 280278,
+          "name": "42_v001_rr14.flac"
+        },
+        {
+          "path": "samples/HihatOpen/29-HihatOpen.flac",
+          "sha": "1abd242b1ba0e8c0948cf9c0c143c0be3327b939",
+          "bytes": 258445,
+          "name": "42_v001_rr15.flac"
+        },
+        {
+          "path": "samples/HihatOpen/30-HihatOpen.flac",
+          "sha": "33a819b92fca05f56be690a4bf8efbbd0ea65402",
+          "bytes": 254426,
+          "name": "42_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "RideL",
+      "note": 51,
+      "files": [
+        {
+          "path": "samples/RideL/1-RideL.flac",
+          "sha": "f38134337198ee0539a0ef4f5efaf9c860f82bd3",
+          "bytes": 1433706,
+          "name": "51_v001_rr01.flac"
+        },
+        {
+          "path": "samples/RideL/2-RideL.flac",
+          "sha": "996fcbf3bc58321cfbc0b479bda43b920c4f4020",
+          "bytes": 1652252,
+          "name": "51_v001_rr02.flac"
+        },
+        {
+          "path": "samples/RideL/3-RideL.flac",
+          "sha": "dee644708407afaf85f8834bf287a0632ce21452",
+          "bytes": 1938130,
+          "name": "51_v001_rr03.flac"
+        },
+        {
+          "path": "samples/RideL/4-RideL.flac",
+          "sha": "600008a4a543f8402a63d0c9db34292b0cc1306a",
+          "bytes": 2169004,
+          "name": "51_v001_rr04.flac"
+        },
+        {
+          "path": "samples/RideL/5-RideL.flac",
+          "sha": "aaeac86f9bc436fc5c4faf5ae795892f11200116",
+          "bytes": 1901214,
+          "name": "51_v001_rr05.flac"
+        },
+        {
+          "path": "samples/RideL/6-RideL.flac",
+          "sha": "71fc509301347197c9103455f9daeca4c23e1690",
+          "bytes": 1992797,
+          "name": "51_v001_rr06.flac"
+        },
+        {
+          "path": "samples/RideL/7-RideL.flac",
+          "sha": "2b32f0ca1e40be475f95b4dfa068e28bfb5a35d8",
+          "bytes": 2437174,
+          "name": "51_v001_rr07.flac"
+        },
+        {
+          "path": "samples/RideL/8-RideL.flac",
+          "sha": "f01f557a9a7866226642ff31116cf590cd8f2596",
+          "bytes": 2381692,
+          "name": "51_v001_rr08.flac"
+        },
+        {
+          "path": "samples/RideL/9-RideL.flac",
+          "sha": "04d60da3d72af2c1cbc770a5c99044dc3753cbde",
+          "bytes": 2229593,
+          "name": "51_v001_rr09.flac"
+        },
+        {
+          "path": "samples/RideL/10-RideL.flac",
+          "sha": "23b704aff7967600f0a7693d69effd598cee774f",
+          "bytes": 2388920,
+          "name": "51_v001_rr10.flac"
+        }
+      ]
+    },
+    {
+      "group": "RideLBell",
+      "note": 51,
+      "files": [
+        {
+          "path": "samples/RideLBell/1-RideLBell.flac",
+          "sha": "d2ce8a7b645d1960595d7599eebe572c7e366bba",
+          "bytes": 1402697,
+          "name": "51_v001_rr01.flac"
+        },
+        {
+          "path": "samples/RideLBell/2-RideLBell.flac",
+          "sha": "1d2326cd6a2bec89321abfdf647ea05df4fece52",
+          "bytes": 1683999,
+          "name": "51_v001_rr02.flac"
+        },
+        {
+          "path": "samples/RideLBell/3-RideLBell.flac",
+          "sha": "7a97b316fc2fdc1522aa474724b188824443d22e",
+          "bytes": 1752175,
+          "name": "51_v001_rr03.flac"
+        }
+      ]
+    },
+    {
+      "group": "RideR",
+      "note": 51,
+      "files": [
+        {
+          "path": "samples/RideR/1-RideR.flac",
+          "sha": "84f9a9118836321111f0655aeea8c594b040cd50",
+          "bytes": 1328764,
+          "name": "51_v001_rr01.flac"
+        },
+        {
+          "path": "samples/RideR/2-RideR.flac",
+          "sha": "787f6b2a024bcf56f7799b14c89d143ec6d1eef8",
+          "bytes": 1603079,
+          "name": "51_v001_rr02.flac"
+        },
+        {
+          "path": "samples/RideR/3-RideR.flac",
+          "sha": "dc925dc6d47cc8fc4deac009628b98f7d71fd3d8",
+          "bytes": 1710049,
+          "name": "51_v001_rr03.flac"
+        },
+        {
+          "path": "samples/RideR/4-RideR.flac",
+          "sha": "e66b9c38a017d9f2fe2fcb882bbf5b8ba02ecc21",
+          "bytes": 1297619,
+          "name": "51_v001_rr04.flac"
+        },
+        {
+          "path": "samples/RideR/5-RideR.flac",
+          "sha": "7d86732172029fd000e89bbab4c52f944250cd2f",
+          "bytes": 1475843,
+          "name": "51_v001_rr05.flac"
+        },
+        {
+          "path": "samples/RideR/6-RideR.flac",
+          "sha": "7ab5285ac6b3f711d8eb6757e657fe168513d0f7",
+          "bytes": 1752601,
+          "name": "51_v001_rr06.flac"
+        },
+        {
+          "path": "samples/RideR/7-RideR.flac",
+          "sha": "7e691a83fe2ae86fdce9d332517cd6583a158830",
+          "bytes": 1880149,
+          "name": "51_v001_rr07.flac"
+        },
+        {
+          "path": "samples/RideR/8-RideR.flac",
+          "sha": "2b3d3dfddd7fc167d0e90472dca81363c9ca4731",
+          "bytes": 1708540,
+          "name": "51_v001_rr08.flac"
+        },
+        {
+          "path": "samples/RideR/9-RideR.flac",
+          "sha": "a195e43ddf61c3adcf1d08a4e811361542d2d791",
+          "bytes": 1811818,
+          "name": "51_v001_rr09.flac"
+        },
+        {
+          "path": "samples/RideR/10-RideR.flac",
+          "sha": "b38acbce64c43fa8aaa85fdbbb04ea5c626ce039",
+          "bytes": 1772087,
+          "name": "51_v001_rr10.flac"
+        }
+      ]
+    },
+    {
+      "group": "RideRBell",
+      "note": 51,
+      "files": [
+        {
+          "path": "samples/RideRBell/1-RideRBell.flac",
+          "sha": "d4573ddf18767f27cef8161f5c0fe5ca55702953",
+          "bytes": 530368,
+          "name": "51_v001_rr01.flac"
+        },
+        {
+          "path": "samples/RideRBell/2-RideRBell.flac",
+          "sha": "eef47a58b24c115a7bc6a4b7d427c1cff76fc1ca",
+          "bytes": 721342,
+          "name": "51_v001_rr02.flac"
+        },
+        {
+          "path": "samples/RideRBell/3-RideRBell.flac",
+          "sha": "3161f41c6c13b085b75446d19454117466c954c9",
+          "bytes": 855141,
+          "name": "51_v001_rr03.flac"
+        },
+        {
+          "path": "samples/RideRBell/4-RideRBell.flac",
+          "sha": "1e0b0dd4705ec87596276c2d9ce7f4b23159f022",
+          "bytes": 1211432,
+          "name": "51_v001_rr04.flac"
+        },
+        {
+          "path": "samples/RideRBell/5-RideRBell.flac",
+          "sha": "a0edf537f34bfd2d74622cae0417a68c67f33e6b",
+          "bytes": 855276,
+          "name": "51_v001_rr05.flac"
+        },
+        {
+          "path": "samples/RideRBell/6-RideRBell.flac",
+          "sha": "c6e33c005c5df335535b8f230f8068ca926bd23c",
+          "bytes": 1200649,
+          "name": "51_v001_rr06.flac"
+        },
+        {
+          "path": "samples/RideRBell/7-RideRBell.flac",
+          "sha": "e66aeef03611d4105bab4993dbbf7053560f85cc",
+          "bytes": 1548541,
+          "name": "51_v001_rr07.flac"
+        },
+        {
+          "path": "samples/RideRBell/8-RideRBell.flac",
+          "sha": "630139b68f94d86249b989781d438e3d766d5d58",
+          "bytes": 1385161,
+          "name": "51_v001_rr08.flac"
+        }
+      ]
+    },
+    {
+      "group": "CrashL",
+      "note": 49,
+      "files": [
+        {
+          "path": "samples/CrashL/1-CrashL.flac",
+          "sha": "d351b6421e35b08936e0d687812443c1e28e5bc1",
+          "bytes": 1046905,
+          "name": "49_v001_rr01.flac"
+        },
+        {
+          "path": "samples/CrashL/2-CrashL.flac",
+          "sha": "362939b545dc20f11ed15751463a489eaacf8074",
+          "bytes": 1097057,
+          "name": "49_v001_rr02.flac"
+        },
+        {
+          "path": "samples/CrashL/3-CrashL.flac",
+          "sha": "ac71bc0a9dd2ae4d44dad53637d34016771a4f34",
+          "bytes": 1065164,
+          "name": "49_v001_rr03.flac"
+        },
+        {
+          "path": "samples/CrashL/4-CrashL.flac",
+          "sha": "510272a3d0182f4f9de63e3832a07fd6ce214703",
+          "bytes": 1143288,
+          "name": "49_v001_rr04.flac"
+        },
+        {
+          "path": "samples/CrashL/5-CrashL.flac",
+          "sha": "7c326c3fe16100fa6d705627079a95d354a8b4c3",
+          "bytes": 1159679,
+          "name": "49_v001_rr05.flac"
+        },
+        {
+          "path": "samples/CrashL/6-CrashL.flac",
+          "sha": "c726b6b458ee46949113fff6858a3a1f02a0e54e",
+          "bytes": 1103495,
+          "name": "49_v001_rr06.flac"
+        },
+        {
+          "path": "samples/CrashL/7-CrashL.flac",
+          "sha": "c9daa1ccf73b1eb4035555de819a99a048595a3f",
+          "bytes": 1189192,
+          "name": "49_v001_rr07.flac"
+        },
+        {
+          "path": "samples/CrashL/8-CrashL.flac",
+          "sha": "8d503ba463aabec1412f3bf1a62af224c244173d",
+          "bytes": 1131501,
+          "name": "49_v001_rr08.flac"
+        },
+        {
+          "path": "samples/CrashL/9-CrashL.flac",
+          "sha": "fbb449797a02be590ebb0b594cebed7dd12df337",
+          "bytes": 1174049,
+          "name": "49_v001_rr09.flac"
+        }
+      ]
+    },
+    {
+      "group": "CrashR",
+      "note": 57,
+      "files": [
+        {
+          "path": "samples/CrashR/1-CrashR.flac",
+          "sha": "9406d6120abf53e476f9726d00d35c9152df7897",
+          "bytes": 1113622,
+          "name": "57_v001_rr01.flac"
+        },
+        {
+          "path": "samples/CrashR/2-CrashR.flac",
+          "sha": "baac07c1a09c8f7c6955d789c79b5025aeeb01c6",
+          "bytes": 1159518,
+          "name": "57_v001_rr02.flac"
+        },
+        {
+          "path": "samples/CrashR/3-CrashR.flac",
+          "sha": "faced351449c1c308a850607b39c044e4ca6d5df",
+          "bytes": 1342181,
+          "name": "57_v001_rr03.flac"
+        },
+        {
+          "path": "samples/CrashR/4-CrashR.flac",
+          "sha": "62a324507cc4ddd779c2f37f958d313fa72e437d",
+          "bytes": 1281852,
+          "name": "57_v001_rr04.flac"
+        },
+        {
+          "path": "samples/CrashR/5-CrashR.flac",
+          "sha": "108f365ae8ce81dfef6f7c8d9a3ca20f2a9709a4",
+          "bytes": 1499055,
+          "name": "57_v001_rr05.flac"
+        },
+        {
+          "path": "samples/CrashR/6-CrashR.flac",
+          "sha": "f7c98f0daac6cda4aadd60752781593f01f2da58",
+          "bytes": 1329742,
+          "name": "57_v001_rr06.flac"
+        },
+        {
+          "path": "samples/CrashR/7-CrashR.flac",
+          "sha": "eb6ec594cdc68c28f711cd849c8a460f2035218f",
+          "bytes": 1381934,
+          "name": "57_v001_rr07.flac"
+        },
+        {
+          "path": "samples/CrashR/8-CrashR.flac",
+          "sha": "b8663ac20d26766ec0575acd8545488e5eacf445",
+          "bytes": 1353775,
+          "name": "57_v001_rr08.flac"
+        },
+        {
+          "path": "samples/CrashR/9-CrashR.flac",
+          "sha": "1d2f0f8abbe79e097ceb3a6ddea42815a8f64617",
+          "bytes": 1250005,
+          "name": "57_v001_rr09.flac"
+        },
+        {
+          "path": "samples/CrashR/10-CrashR.flac",
+          "sha": "18cb8d1a88ed97c80cd1d9274077ecaeacb87177",
+          "bytes": 1350033,
+          "name": "57_v001_rr10.flac"
+        },
+        {
+          "path": "samples/CrashR/11-CrashR.flac",
+          "sha": "fbf5a55f5f7d5f2a6159845e9a86104f17be7fbf",
+          "bytes": 1342969,
+          "name": "57_v001_rr11.flac"
+        },
+        {
+          "path": "samples/CrashR/12-CrashR.flac",
+          "sha": "71b648ce92161468efe502eddfd006c9ce0f5b2a",
+          "bytes": 1317507,
+          "name": "57_v001_rr12.flac"
+        }
+      ]
+    },
+    {
+      "group": "China",
+      "note": 52,
+      "files": [
+        {
+          "path": "samples/China/1-China.flac",
+          "sha": "8e695f9122b4b6c94917515e42be7852b1d75152",
+          "bytes": 963793,
+          "name": "52_v001_rr01.flac"
+        },
+        {
+          "path": "samples/China/2-China.flac",
+          "sha": "cfdbf76757a6a023e93d20e71e83eab42aa4ff81",
+          "bytes": 1023236,
+          "name": "52_v001_rr02.flac"
+        },
+        {
+          "path": "samples/China/3-China.flac",
+          "sha": "f63b051c7bab77cb55f37c112298b3150e83ff13",
+          "bytes": 995593,
+          "name": "52_v001_rr03.flac"
+        },
+        {
+          "path": "samples/China/4-China.flac",
+          "sha": "afa1e4eeb61e9fb50ee28a02f5ec33929466ea15",
+          "bytes": 1129882,
+          "name": "52_v001_rr04.flac"
+        },
+        {
+          "path": "samples/China/5-China.flac",
+          "sha": "d7c6db7447a9d0b028890ba56d4d1ebe1a3eef76",
+          "bytes": 982781,
+          "name": "52_v001_rr05.flac"
+        },
+        {
+          "path": "samples/China/6-China.flac",
+          "sha": "3d9968903d8fb94e2b276eb946bb7b6e6e4d2aab",
+          "bytes": 943600,
+          "name": "52_v001_rr06.flac"
+        },
+        {
+          "path": "samples/China/7-China.flac",
+          "sha": "9bb935c04f75f0cc20dde9e20aad7a8a44e8773b",
+          "bytes": 1111440,
+          "name": "52_v001_rr07.flac"
+        },
+        {
+          "path": "samples/China/8-China.flac",
+          "sha": "4ea86aa7a4cef2f676c8a4ef1a9a9c8f24da856c",
+          "bytes": 1038964,
+          "name": "52_v001_rr08.flac"
+        },
+        {
+          "path": "samples/China/9-China.flac",
+          "sha": "f13002df4378fe16fa4f52bb37b484e329c88a81",
+          "bytes": 1122213,
+          "name": "52_v001_rr09.flac"
+        },
+        {
+          "path": "samples/China/10-China.flac",
+          "sha": "452fac8b0f517656776f229acb5b3070d9a8e6b8",
+          "bytes": 1093395,
+          "name": "52_v001_rr10.flac"
+        },
+        {
+          "path": "samples/China/11-China.flac",
+          "sha": "809302adf81d2dbe30d28d63f7da82346a729519",
+          "bytes": 965342,
+          "name": "52_v001_rr11.flac"
+        },
+        {
+          "path": "samples/China/12-China.flac",
+          "sha": "25be948c972cea22517292eb0a765c77dd5d2a89",
+          "bytes": 1029495,
+          "name": "52_v001_rr12.flac"
+        }
+      ]
+    },
+    {
+      "group": "Tom1",
+      "note": 48,
+      "files": [
+        {
+          "path": "samples/Tom1/1-Tom1.flac",
+          "sha": "020ce9a21597da9f39a4b3b3451d3db9a82e89cf",
+          "bytes": 415676,
+          "name": "48_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Tom1/2-Tom1.flac",
+          "sha": "f656caada3dd672ab30fa326a3017fe60638dc8b",
+          "bytes": 441537,
+          "name": "48_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Tom1/3-Tom1.flac",
+          "sha": "3e09784baebe4bac4a9e1f758ebec68e4767725c",
+          "bytes": 470184,
+          "name": "48_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Tom1/4-Tom1.flac",
+          "sha": "ab14b856551687f4abf1b15ab7e5acf4097eb0d3",
+          "bytes": 450633,
+          "name": "48_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Tom1/5-Tom1.flac",
+          "sha": "0a2a17937e92b248e2975bc10ed3c38f30f4dffd",
+          "bytes": 462126,
+          "name": "48_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Tom1/6-Tom1.flac",
+          "sha": "ae327b7e6b109fcef7dee4672f8fb926b7989e3e",
+          "bytes": 473345,
+          "name": "48_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Tom1/7-Tom1.flac",
+          "sha": "8cd04bb5ac4e49eaa072dac8b8e8bf49899735ab",
+          "bytes": 463886,
+          "name": "48_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Tom1/8-Tom1.flac",
+          "sha": "84201fa6dd16aff6ffcdcaaf69a6bb704a8e67f7",
+          "bytes": 459969,
+          "name": "48_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Tom1/9-Tom1.flac",
+          "sha": "7eed7d532aa92c41834327a9401c717d7f12b01f",
+          "bytes": 480036,
+          "name": "48_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Tom1/10-Tom1.flac",
+          "sha": "ac6b2cedc7d3bfb3596777e6558e6954df44ee36",
+          "bytes": 469011,
+          "name": "48_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Tom1/11-Tom1.flac",
+          "sha": "8bebf6290fcc0d2aaeb4156c27a4a33d56b9bc81",
+          "bytes": 444418,
+          "name": "48_v001_rr11.flac"
+        }
+      ]
+    },
+    {
+      "group": "Tom2",
+      "note": 47,
+      "files": [
+        {
+          "path": "samples/Tom2/1-Tom2.flac",
+          "sha": "310404bbf741465b8613667f5e436bfa46fde915",
+          "bytes": 414195,
+          "name": "47_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Tom2/2-Tom2.flac",
+          "sha": "8df4a46c2d1c66574af79f4515f5dc3f04935232",
+          "bytes": 403465,
+          "name": "47_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Tom2/3-Tom2.flac",
+          "sha": "7fbd1c49c0f361106088ee11986a0d1baf3e8b06",
+          "bytes": 528101,
+          "name": "47_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Tom2/4-Tom2.flac",
+          "sha": "3f00798c6a5d084c8ae90d2656b13bc977ba4f55",
+          "bytes": 498874,
+          "name": "47_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Tom2/5-Tom2.flac",
+          "sha": "7944f0766bb69dac14337ac7d01d5a2867d873c9",
+          "bytes": 404201,
+          "name": "47_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Tom2/6-Tom2.flac",
+          "sha": "3957ada3d2f8b8cbd1297cbc197edfd1f5022327",
+          "bytes": 528276,
+          "name": "47_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Tom2/7-Tom2.flac",
+          "sha": "f5ffb2ec0234ace15d396c88e6de7029ed9eebf6",
+          "bytes": 495503,
+          "name": "47_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Tom2/8-Tom2.flac",
+          "sha": "fc9e987292098061f955ff6ce7b48565af1a4146",
+          "bytes": 507287,
+          "name": "47_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Tom2/9-Tom2.flac",
+          "sha": "64cac725511c4abfe126ce2d4c1a681f97231768",
+          "bytes": 462839,
+          "name": "47_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Tom2/10-Tom2.flac",
+          "sha": "91358f1bab1bbc656b2a8361f579103f84e429fb",
+          "bytes": 496145,
+          "name": "47_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Tom2/11-Tom2.flac",
+          "sha": "213200a0d46caeffc38b5e49b328761a0724c642",
+          "bytes": 446928,
+          "name": "47_v001_rr11.flac"
+        },
+        {
+          "path": "samples/Tom2/12-Tom2.flac",
+          "sha": "c8df04e9f1b8330cc1bfd022250bbc23a6440798",
+          "bytes": 492374,
+          "name": "47_v001_rr12.flac"
+        },
+        {
+          "path": "samples/Tom2/13-Tom2.flac",
+          "sha": "6783d3062091c11d0f39eedbbe4e01341eea89b8",
+          "bytes": 510250,
+          "name": "47_v001_rr13.flac"
+        }
+      ]
+    },
+    {
+      "group": "Tom3",
+      "note": 45,
+      "files": [
+        {
+          "path": "samples/Tom3/1-Tom3.flac",
+          "sha": "a25f2922da49ee428613659755558e319fa494ba",
+          "bytes": 461883,
+          "name": "45_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Tom3/2-Tom3.flac",
+          "sha": "9f51b6f749979dfda8c2ae597d90656b0732ec6a",
+          "bytes": 497354,
+          "name": "45_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Tom3/3-Tom3.flac",
+          "sha": "a669840cebdfecde21ad0bb33c685a298d3cb3ed",
+          "bytes": 394114,
+          "name": "45_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Tom3/4-Tom3.flac",
+          "sha": "a6af1fdda60969bf2f017a057786d32b2e0b1f61",
+          "bytes": 369384,
+          "name": "45_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Tom3/5-Tom3.flac",
+          "sha": "9d955b28c226ea3eff4a79d24e4c2b56c18c0020",
+          "bytes": 464451,
+          "name": "45_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Tom3/6-Tom3.flac",
+          "sha": "6e277b9cbc6c7ca088991b10cbccdd2e400049b8",
+          "bytes": 479394,
+          "name": "45_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Tom3/7-Tom3.flac",
+          "sha": "1398310e498719dfcd09ddc53abfb0f11c043fa4",
+          "bytes": 502560,
+          "name": "45_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Tom3/8-Tom3.flac",
+          "sha": "9e90ba7d2be541d872d6979b46a99ec6cae34ebd",
+          "bytes": 436066,
+          "name": "45_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Tom3/9-Tom3.flac",
+          "sha": "d822385fbbb52a2d3ab614ad8b681f32447a5e4e",
+          "bytes": 437208,
+          "name": "45_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Tom3/10-Tom3.flac",
+          "sha": "20a8c4aee7cf651f85de1446455175265ffee8fb",
+          "bytes": 449904,
+          "name": "45_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Tom3/11-Tom3.flac",
+          "sha": "d70a543fc05fc4c3c7c2e7c3a886ed67277d83af",
+          "bytes": 423545,
+          "name": "45_v001_rr11.flac"
+        },
+        {
+          "path": "samples/Tom3/12-Tom3.flac",
+          "sha": "c20088c02ba0710c33dd230789b95d74d8aa7cae",
+          "bytes": 423365,
+          "name": "45_v001_rr12.flac"
+        },
+        {
+          "path": "samples/Tom3/13-Tom3.flac",
+          "sha": "ccae9762e22a93add6a8a48f7ba3fb7fda82ed1f",
+          "bytes": 421309,
+          "name": "45_v001_rr13.flac"
+        },
+        {
+          "path": "samples/Tom3/14-Tom3.flac",
+          "sha": "6aada2da32f65255a24cf73452ad2a1bb367ac41",
+          "bytes": 432496,
+          "name": "45_v001_rr14.flac"
+        },
+        {
+          "path": "samples/Tom3/15-Tom3.flac",
+          "sha": "91c26e97986fdd09a9ebb693a516b60b2ebc36be",
+          "bytes": 404779,
+          "name": "45_v001_rr15.flac"
+        }
+      ]
+    },
+    {
+      "group": "Tom4",
+      "note": 43,
+      "files": [
+        {
+          "path": "samples/Tom4/1-Tom4.flac",
+          "sha": "d1bf446a4dbf0e5616c2612be7d0d3a29a5cbb7c",
+          "bytes": 541964,
+          "name": "43_v001_rr01.flac"
+        },
+        {
+          "path": "samples/Tom4/2-Tom4.flac",
+          "sha": "4e084786d081bf79fffdb1cff8509950da14ded3",
+          "bytes": 570909,
+          "name": "43_v001_rr02.flac"
+        },
+        {
+          "path": "samples/Tom4/4-Tom4.flac",
+          "sha": "fcf2580ed47e4be5ba5bd43c170c2b19e77c1de3",
+          "bytes": 504238,
+          "name": "43_v001_rr03.flac"
+        },
+        {
+          "path": "samples/Tom4/6-Tom4.flac",
+          "sha": "d4ba676d1eff143abc9bfbd4c05350d527ba9f2c",
+          "bytes": 457018,
+          "name": "43_v001_rr04.flac"
+        },
+        {
+          "path": "samples/Tom4/8-Tom4.flac",
+          "sha": "23f1249f931f0132d6d67fb0f449c119db8edc12",
+          "bytes": 459353,
+          "name": "43_v001_rr05.flac"
+        },
+        {
+          "path": "samples/Tom4/10-Tom4.flac",
+          "sha": "d91fd51bc350170258aea48e363ec593a062d344",
+          "bytes": 512281,
+          "name": "43_v001_rr06.flac"
+        },
+        {
+          "path": "samples/Tom4/11-Tom4.flac",
+          "sha": "8249b410f91260230fa45d29d8a4ff08119cde7a",
+          "bytes": 547429,
+          "name": "43_v001_rr07.flac"
+        },
+        {
+          "path": "samples/Tom4/12-Tom4.flac",
+          "sha": "0a287a494a00714b093be00bac18e3514bb8e5a4",
+          "bytes": 504575,
+          "name": "43_v001_rr08.flac"
+        },
+        {
+          "path": "samples/Tom4/13-Tom4.flac",
+          "sha": "9ed221172fdf8caa8b43da370b0e933908561cb3",
+          "bytes": 530594,
+          "name": "43_v001_rr09.flac"
+        },
+        {
+          "path": "samples/Tom4/14-Tom4.flac",
+          "sha": "6c7d89a4bebc16782f009e6c855b269e3119757c",
+          "bytes": 576815,
+          "name": "43_v001_rr10.flac"
+        },
+        {
+          "path": "samples/Tom4/15-Tom4.flac",
+          "sha": "d60ede1a0cb2bc4a0489e896da8955b9daac3c5f",
+          "bytes": 569838,
+          "name": "43_v001_rr11.flac"
+        },
+        {
+          "path": "samples/Tom4/16-Tom4.flac",
+          "sha": "b23a6bff2ca2a2cc7d9bd0b8046c4cdec496e40b",
+          "bytes": 460875,
+          "name": "43_v001_rr12.flac"
+        },
+        {
+          "path": "samples/Tom4/17-Tom4.flac",
+          "sha": "6d5293b1f6156e966f7371755a36f4aac9e26bbd",
+          "bytes": 523452,
+          "name": "43_v001_rr13.flac"
+        },
+        {
+          "path": "samples/Tom4/18-Tom4.flac",
+          "sha": "e396bedd2853d493adad1a1b9c6a7cc94e15270a",
+          "bytes": 491959,
+          "name": "43_v001_rr14.flac"
+        },
+        {
+          "path": "samples/Tom4/19-Tom4.flac",
+          "sha": "6f5b6cb61d485752c43bac15a36fd4756aab8b0f",
+          "bytes": 497545,
+          "name": "43_v001_rr15.flac"
+        },
+        {
+          "path": "samples/Tom4/20-Tom4.flac",
+          "sha": "d473b2a1d01194227ef8f96d9e453fa7bcede025",
+          "bytes": 499904,
+          "name": "43_v001_rr16.flac"
+        }
+      ]
+    },
+    {
+      "group": "SnareRest1",
+      "note": 40,
+      "files": [
+        {
+          "path": "samples/SnareRest1/1-SnareRest.flac",
+          "sha": "bb4a4df33e84cbe567be02a86c98dc9a672675e4",
+          "bytes": 134231,
+          "name": "40_v001_rr01.flac"
+        },
+        {
+          "path": "samples/SnareRest1/2-SnareRest.flac",
+          "sha": "903bf96c6b3939e4ba47a172c8155b7df0e69332",
+          "bytes": 147268,
+          "name": "40_v001_rr02.flac"
+        },
+        {
+          "path": "samples/SnareRest1/3-SnareRest.flac",
+          "sha": "08946cd9f5bd37c471a73d648a428f3019321d4e",
+          "bytes": 147357,
+          "name": "40_v001_rr03.flac"
+        },
+        {
+          "path": "samples/SnareRest1/4-SnareRest.flac",
+          "sha": "d5f9fa1fc9910debe49d861eeb7889e450bdadbf",
+          "bytes": 148467,
+          "name": "40_v001_rr04.flac"
+        },
+        {
+          "path": "samples/SnareRest1/5-SnareRest.flac",
+          "sha": "c0565604726c13a36d56c67a0ca25a7ba2081af7",
+          "bytes": 159489,
+          "name": "40_v001_rr05.flac"
+        },
+        {
+          "path": "samples/SnareRest1/6-SnareRest.flac",
+          "sha": "efaaef6dab1f37e4caa87bbf022190b8229bb5a6",
+          "bytes": 158614,
+          "name": "40_v001_rr06.flac"
+        },
+        {
+          "path": "samples/SnareRest1/7-SnareRest.flac",
+          "sha": "a874acfcd53a2c292a5157ae8d927dbd2e1cfa73",
+          "bytes": 162212,
+          "name": "40_v001_rr07.flac"
+        },
+        {
+          "path": "samples/SnareRest1/8-SnareRest.flac",
+          "sha": "4c14064c97c1129ff528dab30aa86b3f193b8b3e",
+          "bytes": 181690,
+          "name": "40_v001_rr08.flac"
+        },
+        {
+          "path": "samples/SnareRest1/9-SnareRest.flac",
+          "sha": "6173271c0f33a258e5ef48549911dbba0c453030",
+          "bytes": 186027,
+          "name": "40_v001_rr09.flac"
+        },
+        {
+          "path": "samples/SnareRest1/10-SnareRest.flac",
+          "sha": "94f16d6f03251f1ff58cea64766193784d0afd43",
+          "bytes": 196428,
+          "name": "40_v001_rr10.flac"
+        },
+        {
+          "path": "samples/SnareRest1/11-SnareRest.flac",
+          "sha": "bec18f267a059ac6f733ca23dcbcfd3cddd4064c",
+          "bytes": 189858,
+          "name": "40_v001_rr11.flac"
+        },
+        {
+          "path": "samples/SnareRest1/12-SnareRest.flac",
+          "sha": "a9c763175628186f93c1d20071f952af6921866f",
+          "bytes": 216782,
+          "name": "40_v001_rr12.flac"
+        },
+        {
+          "path": "samples/SnareRest1/13-SnareRest.flac",
+          "sha": "3867a1a3c1d76cfd3b1ae2d075508c540de9ad31",
+          "bytes": 224845,
+          "name": "40_v001_rr13.flac"
+        }
+      ]
+    },
+    {
+      "group": "SnareRest2",
+      "note": 40,
+      "files": [
+        {
+          "path": "samples/SnareRest2/1-SnareRest.flac",
+          "sha": "13c2d59fe6242d1e045c28af2fbcc51ecdb5c564",
+          "bytes": 148108,
+          "name": "40_v001_rr01.flac"
+        },
+        {
+          "path": "samples/SnareRest2/2-SnareRest.flac",
+          "sha": "99595bc70e9490a278ad8d5178b28688cda635b0",
+          "bytes": 162784,
+          "name": "40_v001_rr02.flac"
+        },
+        {
+          "path": "samples/SnareRest2/3-SnareRest.flac",
+          "sha": "904935ce17746ffeea531e71304202dd9c65b22e",
+          "bytes": 162782,
+          "name": "40_v001_rr03.flac"
+        },
+        {
+          "path": "samples/SnareRest2/4-SnareRest.flac",
+          "sha": "e2567dca9581accd6ff5c536dfbc520e1ca0b231",
+          "bytes": 164127,
+          "name": "40_v001_rr04.flac"
+        },
+        {
+          "path": "samples/SnareRest2/5-SnareRest.flac",
+          "sha": "5f753a1e5d5f4723e007e5ea181ebf195e28330c",
+          "bytes": 176783,
+          "name": "40_v001_rr05.flac"
+        },
+        {
+          "path": "samples/SnareRest2/6-SnareRest.flac",
+          "sha": "1962c84bbd348942f021680f8060d747f3e128d5",
+          "bytes": 175422,
+          "name": "40_v001_rr06.flac"
+        },
+        {
+          "path": "samples/SnareRest2/7-SnareRest.flac",
+          "sha": "f30238ed506792873a4ad33fe36e7da8909e44ca",
+          "bytes": 179292,
+          "name": "40_v001_rr07.flac"
+        },
+        {
+          "path": "samples/SnareRest2/8-SnareRest.flac",
+          "sha": "b6bfbffa7a7602e8d74e8171424af182963ea4f4",
+          "bytes": 201593,
+          "name": "40_v001_rr08.flac"
+        },
+        {
+          "path": "samples/SnareRest2/9-SnareRest.flac",
+          "sha": "078cf48d80f9407a60a2e12ac9fe02f89edd8577",
+          "bytes": 206027,
+          "name": "40_v001_rr09.flac"
+        },
+        {
+          "path": "samples/SnareRest2/10-SnareRest.flac",
+          "sha": "e98ea564914ae4de906a9fbebcf88617405cd497",
+          "bytes": 218048,
+          "name": "40_v001_rr10.flac"
+        },
+        {
+          "path": "samples/SnareRest2/12-SnareRest.flac",
+          "sha": "b37e3b84b11597c9550e6a8f485c5f221dc546d7",
+          "bytes": 240591,
+          "name": "40_v001_rr11.flac"
+        },
+        {
+          "path": "samples/SnareRest2/13-SnareRest.flac",
+          "sha": "dff241219750f1b512fd9daf91db64e830fd0c6f",
+          "bytes": 249243,
+          "name": "40_v001_rr12.flac"
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "path": "README.txt",
+      "sha": "76f96f9ec9781c256d4ecdf83f3e264754c9e339",
+      "bytes": 3555
+    },
+    {
+      "path": "LICENSE.txt",
+      "sha": "da6ab6cc8f333d7e89a99812866df8f24374d47c",
+      "bytes": 18657
+    },
+    {
+      "path": "MuldjordKit 20201018.sfz",
+      "sha": "416135718b8c67a6ff2b56cec18b376852850e97",
+      "bytes": 67628
+    }
+  ]
+}

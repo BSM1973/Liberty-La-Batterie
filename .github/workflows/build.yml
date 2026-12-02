@@ -402,6 +402,21 @@ jobs:
           mkdir -p audit-runner
           tar -xf audit-package/audit-runner.tar -C audit-runner
           ./audit-runner/${{ matrix.executable }} --acoustic-only "$PWD/acoustic-source" "$PWD/acoustic-report"
+      - name: Verify all 240 distinct referenced acoustic recordings
+        shell: bash
+        run: python Tools/QualifyAcousticFull.py "./audit-runner/${{ matrix.executable }}" acoustic-full
+      - name: Preserve full acoustic reports (no audio)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-acoustic-full
+          path: |
+            acoustic-full/reports/**/acoustic-audit.txt
+            acoustic-full/summary.json
+            acoustic-full/provenance.json
+            acoustic-full/README.txt
+            acoustic-full/LICENSE.txt
+          if-no-files-found: warn
       - name: Preserve reports and attribution only (no audio)
         if: always()
         uses: actions/upload-artifact@v4

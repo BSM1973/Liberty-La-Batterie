@@ -1706,10 +1706,13 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
 // Acoustic reference audit only: no production changes and no external network in the plugin.
 // Import a deliberately reduced native folder mapping of real stereo recordings,
 // not the full upstream SFZ (random regions/envelope semantics remain unsupported).
-static bool auditAcoustic(const juce::File& input,const juce::File& out){
+static bool auditAcoustic(const juce::File& input,const juce::File& out,int singleNote=0,int singleCount=0){
+    const bool oneGroup=singleNote!=0;
+    if(oneGroup&&(singleCount<1||singleCount>32||std::find(notes.begin(),notes.end(),singleNote)==notes.end()))return false;
+    const int expectedTakes=oneGroup?singleCount:16;
     if(out.createDirectory().failed())return false;
     auto work=out.getNonexistentChildFile("acoustic-wav","",false);
-    juce::String report="ACOUSTIC REFERENCE: 4 instruments, 2 velocity layers, 2 takes per layer; mapped subset only\n";
+    juce::String report=oneGroup?juce::String("ACOUSTIC REFERENCE: isolated source group, native RR playback only\n"):juce::String("ACOUSTIC REFERENCE: 4 instruments, 2 velocity layers, 2 takes per layer; mapped subset only\n");
     bool ok=work.createDirectory().wasOk();
     auto check=[&](bool good,const juce::String& description){
         report+=(good?"PASS ":"FAIL ")+description+"\n";ok=ok&&good;
@@ -1717,7 +1720,9 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out){
     struct Take{int note=0,velocity=0,rr=0,frames=0;double sr=0.;juce::AudioBuffer<float> pcm;};
     std::vector<Take> takes;int streamed=0;
     juce::AudioFormatManager formats;formats.registerBasicFormats();
-    for(int note:{36,38,42,49})for(int layer:{1,80})for(int rr:{1,2}){
+    const auto testNotes=oneGroup?std::vector<int>{singleNote}:std::vector<int>{36,38,42,49};
+    const auto testLayers=oneGroup?std::vector<int>{1}:std::vector<int>{1,80};
+    for(int note:testNotes)for(int layer:testLayers)for(int rr=1;rr<=(oneGroup?singleCount:2);++rr){
         auto name=juce::String(note)+"_v"+juce::String(layer).paddedLeft('0',3)+"_rr"+juce::String(rr).paddedLeft('0',2);
         auto file=input.getChildFile(name+".flac");
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
@@ -1747,13 +1752,13 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out){
         report+="SOURCE "+name+" frames="+juce::String(t.frames)+" rate="+juce::String(t.sr)+" peak="+juce::String(peak,8)+"\n";
         takes.push_back(std::move(t));
     }
-    check(takes.size()==16&&streamed>0,"all sixteen takes decoded including streamed tails");
+    check(takes.size()==(size_t)expectedTakes&&(oneGroup||streamed>0),"all expected takes decoded");
     if(ok){
         // Reference retains decoded FLAC PCM, not output of the plugin's WAV reader.
         // Test in functional mode: pending disk pages are serviced outside processBlock.
         Processor p(out.getNonexistentChildFile("empty-acoustic", "", false));
-        const bool imported=p.importSource(work,false)==4&&p.sampleCount()==16&&p.streamedSamples.load()==streamed;
-        check(imported,"native acoustic mapping, four instruments and sixteen takes");
+        const bool imported=p.importSource(work,false)==(oneGroup?1:4)&&p.sampleCount()==expectedTakes&&p.streamedSamples.load()==streamed;
+        check(imported,"native acoustic mapping and exact take count");
         if(imported){
             constexpr int block=512,offset=7;constexpr double hostRate=48000.;
             p.setNonRealtime(false);p.prepareToPlay(hostRate,block);
@@ -1790,8 +1795,8 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out){
                 if(matches&&pos>=t.frames)++checked;
                 else break;
             }
-            check(p.auditAwaitPendingPages()&&checked==16&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
-                &&p.streamReads.load()>0&&p.offlineReads.load()==0,"all acoustic takes compared, actual streaming, zero underruns and read errors");
+            check(p.auditAwaitPendingPages()&&checked==expectedTakes&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
+                &&(streamed>0?p.streamReads.load()>0:p.streamReads.load()==0)&&p.offlineReads.load()==0,"all acoustic takes compared, expected streaming, zero underruns and read errors");
             report+="ACOUSTIC CONTROL: takes="+juce::String(checked)+" frames="+juce::String((juce::int64)totalFrames)
                 +" streaming reads="+juce::String((juce::int64)p.streamReads.load())
                 +" underruns="+juce::String((juce::int64)p.streamUnderruns.load())
@@ -1805,10 +1810,12 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out){
 }
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI init;
-    if(argc==4&&juce::String::fromUTF8(argv[1])=="--acoustic-only"){
+    if((argc==4||argc==6)&&juce::String::fromUTF8(argv[1])=="--acoustic-only"){
         const auto cwd=juce::File::getCurrentWorkingDirectory();
         return auditAcoustic(cwd.getChildFile(juce::String::fromUTF8(argv[2])),
-            cwd.getChildFile(juce::String::fromUTF8(argv[3])))?0:1;
+            cwd.getChildFile(juce::String::fromUTF8(argv[3])),
+            argc==6?juce::String::fromUTF8(argv[4]).getIntValue():0,
+            argc==6?juce::String::fromUTF8(argv[5]).getIntValue():0)?0:1;
     }
     auto out=argc>1?juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1])):juce::File::getCurrentWorkingDirectory().getChildFile("visual-audit");
     const bool audioOnly=argc>2&&juce::String::fromUTF8(argv[2])=="--audio-only";
