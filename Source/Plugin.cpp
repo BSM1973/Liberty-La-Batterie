@@ -957,57 +957,63 @@ static bool auditAudio(const juce::File& out){
             return writer->writeFromAudioSampleBuffer(data,0,frames);
         };
         auto exercise=[&](bool streamed,double hostRate,int blockSize,int shortLength,const char* description){
-            const auto directory=root.getNonexistentChildFile("voice-boundary","",false);
+            // The main fixture root is imported recursively later in the audit.
+            // Isolate these extra instruments in a sibling temporary directory.
+            const auto directory=root.getParentDirectory().getNonexistentChildFile("lb-voice-boundary","",false);
             const int longLength=shortLength*2+512,newLength=512;
-            const bool ready=directory.createDirectory().wasOk()
+            const bool owned=directory.createDirectory().wasOk();
+            const bool ready=owned
                 &&writeBoundary(directory.getChildFile("36.wav"),longLength,.125f,-.0625f)
                 &&writeBoundary(directory.getChildFile("38.wav"),shortLength,.25f,.125f)
                 &&writeBoundary(directory.getChildFile("42.wav"),newLength,-.375f,.25f);
-            Processor p(root.getChildFile("empty-boundary"));
-            const bool loaded=ready&&p.importSource(directory,false)==3&&p.sampleCount()==3
-                &&p.streamedSamples.load()==(streamed?2:0);
-            bool matches=loaded;std::uint64_t frames=0;double maxError=0.;
-            if(loaded){
-                p.setNonRealtime(!streamed);p.prepareToPlay(hostRate,blockSize);
-                const int scale=hostRate==96000.?2:1;
-                const int at=shortLength*scale;
-                const int end=longLength*scale+blockSize;
-                juce::AudioBuffer<float> audio(2,blockSize);
-                juce::MidiBuffer midi;midi.ensureSize(4096);
-                for(int pos=0;pos<end;pos+=blockSize){
-                    if(streamed&&!p.auditAwaitPendingPages()){matches=false;break;}
-                    midi.clear();
-                    if(pos==0){
-                        for(int i=0;i<63;++i)midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)2),0);
-                        midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)7),0);
+            {
+                Processor p(root.getChildFile("empty-boundary"));
+                const bool loaded=ready&&p.importSource(directory,false)==3&&p.sampleCount()==3
+                    &&p.streamedSamples.load()==(streamed?2:0);
+                bool matches=loaded;std::uint64_t frames=0;double maxError=0.;
+                if(loaded){
+                    p.setNonRealtime(!streamed);p.prepareToPlay(hostRate,blockSize);
+                    const int scale=hostRate==96000.?2:1;
+                    const int at=shortLength*scale;
+                    const int end=longLength*scale+blockSize;
+                    juce::AudioBuffer<float> audio(2,blockSize);
+                    juce::MidiBuffer midi;midi.ensureSize(4096);
+                    for(int pos=0;pos<end;pos+=blockSize){
+                        if(streamed&&!p.auditAwaitPendingPages()){matches=false;break;}
+                        midi.clear();
+                        if(pos==0){
+                            for(int i=0;i<63;++i)midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)2),0);
+                            midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)7),0);
+                        }
+                        if(at>=pos&&at<pos+blockSize)
+                            midi.addEvent(juce::MidiMessage::noteOn(1,42,(juce::uint8)11),at-pos);
+                        p.processBlock(audio,midi);
+                        for(int i=0;i<blockSize;++i){
+                            const int frame=pos+i;
+                            const double longGain=frame<longLength*scale?126./127.:0.;
+                            const double shortGain=frame<at?7./127.:0.;
+                            const double newGain=frame>=at&&frame<at+newLength*scale?11./127.:0.;
+                            const double l=.125*longGain+.25*shortGain-.375*newGain;
+                            const double r=-.0625*longGain+.125*shortGain+.25*newGain;
+                            const double actualL=audio.getSample(0,i),actualR=audio.getSample(1,i);
+                            if(!std::isfinite(actualL)||!std::isfinite(actualR)){matches=false;continue;}
+                            const auto error=std::max(std::abs(actualL-l),std::abs(actualR-r));
+                            maxError=std::max(maxError,error);
+                            if(error>1.e-5)matches=false;
+                        }
+                        frames+=blockSize;
+                        if(!matches)break;
                     }
-                    if(at>=pos&&at<pos+blockSize)
-                        midi.addEvent(juce::MidiMessage::noteOn(1,42,(juce::uint8)11),at-pos);
-                    p.processBlock(audio,midi);
-                    for(int i=0;i<blockSize;++i){
-                        const int frame=pos+i;
-                        const double longGain=frame<longLength*scale?126./127.:0.;
-                        const double shortGain=frame<at?7./127.:0.;
-                        const double newGain=frame>=at&&frame<at+newLength*scale?11./127.:0.;
-                        const double l=.125*longGain+.25*shortGain-.375*newGain;
-                        const double r=-.0625*longGain+.125*shortGain+.25*newGain;
-                        const double actualL=audio.getSample(0,i),actualR=audio.getSample(1,i);
-                        if(!std::isfinite(actualL)||!std::isfinite(actualR)){matches=false;continue;}
-                        const auto error=std::max(std::abs(actualL-l),std::abs(actualR-r));
-                        maxError=std::max(maxError,error);
-                        if(error>1.e-5)matches=false;
-                    }
-                    frames+=blockSize;
-                    if(!matches)break;
+                    if(streamed&&!p.auditAwaitPendingPages())matches=false;
+                    matches=matches&&frames==std::uint64_t((end+blockSize-1)/blockSize)*blockSize
+                        &&p.peakVoices.load()==64&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
+                        &&p.offlineReads.load()==0&&(!streamed||p.streamReads.load()>0);
                 }
-                if(streamed&&!p.auditAwaitPendingPages())matches=false;
-                matches=matches&&frames==std::uint64_t((end+blockSize-1)/blockSize)*blockSize
-                    &&p.peakVoices.load()==64&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
-                    &&p.offlineReads.load()==0&&(!streamed||p.streamReads.load()>0);
-            }
-            check(matches,description);
-            report+="VOICE BOUNDARY CONTROL: "+juce::String(description)+" frames="+juce::String((juce::int64)frames)
-                +" peak error="+juce::String(maxError,9)+" underruns="+juce::String((juce::int64)p.streamUnderruns.load())+"\n";
+                check(matches,description);
+                report+="VOICE BOUNDARY CONTROL: "+juce::String(description)+" frames="+juce::String((juce::int64)frames)
+                    +" peak error="+juce::String(maxError,9)+" underruns="+juce::String((juce::int64)p.streamUnderruns.load())+"\n";
+            } // Join the processor worker before deleting its source files.
+            check(!owned||directory.deleteRecursively(),"isolated voice boundary fixture cleanup");
         };
         exercise(false,48000.,512,512,"64 voices: exact block end reuses completed RAM voice");
         exercise(false,48000.,1024,512,"64 voices: exact MIDI segment end reuses completed RAM voice");
