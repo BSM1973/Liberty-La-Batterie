@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <array>
+#include <vector>
 #if JUCE_MAC
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -152,7 +153,68 @@ bool awaitImportedBank(juce::AudioPluginInstance& p){
     }
 }
 // The first paced take matches the long fixture, but subsequent takes differ.
-bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSeconds){
+// The generated bank and onset schedule repeat exactly every 32 * 3 blocks
+// after all pre-start voices have aged out. Build the independent reference
+// on the normal-priority controller, not inside the time-constrained thread.
+constexpr int referenceWarmup=(longFrames+longBlock-1)/longBlock;
+constexpr int referencePeriod=pacedTakes*pacedInterval;
+struct PacedReference {
+    std::array<double,longBlock> left{},right{};
+    int voices=0;
+};
+PacedReference makePacedReference(int block){
+    PacedReference ref;
+    std::array<double,127> left{};std::array<double,89> right{};
+    const int last=block/pacedInterval;
+    const int first=std::max(0,(block-(longFrames-1)/longBlock)/pacedInterval);
+    int tailLength=0,tailAge=0,tailTake=0;
+    for(int note=first;note<=last;++note){
+        const int age=(block-note*pacedInterval)*longBlock,remaining=longFrames-age;
+        if(remaining<=0)continue;
+        ++ref.voices;const int take=note%pacedTakes;
+        if(remaining<longBlock){tailLength=remaining;tailAge=age;tailTake=take;continue;}
+        for(int i=0;i<127;++i)left[(size_t)i]+=pacedValue(0,age+i,take);
+        for(int i=0;i<89;++i)right[(size_t)i]+=pacedValue(1,age+i,take);
+    }
+    for(int i=0;i<longBlock;++i){
+        ref.left[(size_t)i]=(left[(size_t)(i%127)]+(i<tailLength?pacedValue(0,tailAge+i,tailTake):0.))*pacedVelocity/127.;
+        ref.right[(size_t)i]=(right[(size_t)(i%89)]+(i<tailLength?pacedValue(1,tailAge+i,tailTake):0.))*pacedVelocity/127.;
+    }
+    return ref;
+}
+int referenceIndex(int block){
+    return block<referenceWarmup?block:referenceWarmup+(block-referenceWarmup)%referencePeriod;
+}
+bool buildPacedReference(std::vector<PacedReference>& refs,int targetBlocks){
+    refs.reserve(referenceWarmup+referencePeriod);
+    for(int b=0;b<referenceWarmup+referencePeriod;++b)refs.push_back(makePacedReference(b));
+    auto verify=[&](int b){
+        const auto direct=makePacedReference(b);
+        const auto& cached=refs[(size_t)referenceIndex(b)];
+        return direct.voices==cached.voices&&direct.left==cached.left&&direct.right==cached.right;
+    };
+    // Verify every phase of a second cycle and the final scheduled cycle.
+    for(int offset=0;offset<referencePeriod;++offset)
+        if(!verify(referenceWarmup+referencePeriod+offset)||!verify(targetBlocks-referencePeriod+offset))return false;
+    // Independent direct per-frame voice sum, including startup, partial tail,
+    // cycle boundary and final block. No use of the periodic-sum algorithm.
+    for(int b:{0,referenceWarmup-1,referenceWarmup,referenceWarmup+referencePeriod,targetBlocks-1}){
+        const auto& cached=refs[(size_t)referenceIndex(b)];
+        for(int i=0;i<longBlock;++i){
+            double l=0.,r=0.;
+            for(int note=std::max(0,(b-(longFrames-1)/longBlock)/pacedInterval);note<=b/pacedInterval;++note){
+                const int age=(b-note*pacedInterval)*longBlock+i;
+                if(age>=longFrames)continue;
+                l+=pacedValue(0,age,note%pacedTakes);
+                r+=pacedValue(1,age,note%pacedTakes);
+            }
+            if(std::abs(cached.left[(size_t)i]-l*pacedVelocity/127.)>1.e-12
+                ||std::abs(cached.right[(size_t)i]-r*pacedVelocity/127.)>1.e-12)return false;
+        }
+    }
+    return true;
+}
+bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSeconds,const std::vector<PacedReference>& refs){
     if(durationSeconds!=60&&durationSeconds!=600)return false;
     const int targetBlocks=pacedBlocks*(durationSeconds/60);
     int schedulingResult=0,waitErrors=0;
@@ -222,27 +284,14 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
             }
         }
 #endif
-        // Independent analytic reference outside the measured region. Precompute
-        // periodic sums for fully active voices; a partial tail is handled separately.
-        std::array<double,127> left{};std::array<double,89> right{};
-        const int last=block/pacedInterval;
-        const int first=std::max(0,(block-(longFrames-1)/longBlock)/pacedInterval);
-        int voices=0,tailLength=0,tailAge=0,tailTake=0;
-        for(int note=first;note<=last;++note){
-            const int age=(block-note*pacedInterval)*longBlock,remaining=longFrames-age;
-            if(remaining<=0)continue;
-            ++voices;const int take=note%pacedTakes;
-            if(remaining<longBlock){tailLength=remaining;tailAge=age;tailTake=take;continue;}
-            for(int i=0;i<127;++i)left[(size_t)i]+=pacedValue(0,age+i,take);
-            for(int i=0;i<89;++i)right[(size_t)i]+=pacedValue(1,age+i,take);
-        }
-        peakVoices=std::max(peakVoices,voices);
+        // Full per-frame comparison remains mandatory. Only reference generation
+        // has moved outside the realtime thread and before the measurement.
+        const auto& ref=refs[(size_t)referenceIndex(block)];
+        peakVoices=std::max(peakVoices,ref.voices);
         for(int i=0;i<longBlock;++i){
-            const double expectedL=(left[(size_t)(i%127)]+(i<tailLength?pacedValue(0,tailAge+i,tailTake):0.))*pacedVelocity/127.;
-            const double expectedR=(right[(size_t)(i%89)]+(i<tailLength?pacedValue(1,tailAge+i,tailTake):0.))*pacedVelocity/127.;
             const double l=audio.getSample(0,i),r=audio.getSample(1,i);
             if(!std::isfinite(l)||!std::isfinite(r)){correct=false;continue;}
-            const double e=std::max(std::abs(l-expectedL),std::abs(r-expectedR));
+            const double e=std::max(std::abs(l-ref.left[(size_t)i]),std::abs(r-ref.right[(size_t)i]));
             maxError=std::max(maxError,e);if(e>1.e-5)correct=false;
         }
         ++completed;
@@ -271,11 +320,17 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
         &&schedulingResult==0&&waitErrors==0;
 }
 bool runPacedControl(juce::AudioPluginInstance& p,int durationSeconds){
-    // Plugin creation/preparation stays on the host main thread. Only rendering
-    // and analytical comparison run on the dedicated, short-lived audio thread.
+    // Prepare and verify the analytical reference before the audio policy starts.
+    if(durationSeconds!=60&&durationSeconds!=600)return false;
+    std::vector<PacedReference> refs;
+    if(!buildPacedReference(refs,pacedBlocks*(durationSeconds/60))){
+        std::cerr<<"FAIL cached analytical reference equivalence"<<std::endl;return false;
+    }
+    std::cout<<"PASS cached analytical reference equivalence: "<<refs.size()
+        <<" blocks, every repeated phase and direct PCM checks"<<std::endl;
     bool passed=false;
     std::thread audio([&]{
-        try{passed=runPacedControlOnAudioThread(p,durationSeconds);}
+        try{passed=runPacedControlOnAudioThread(p,durationSeconds,refs);}
         catch(...){std::cerr<<"Dedicated host audio thread threw an exception"<<std::endl;}
     });
     audio.join();
