@@ -334,6 +334,32 @@ jobs:
           echo '### Functional sample-clock qualification only' >> "$GITHUB_STEP_SUMMARY"
           echo 'Strict 60-minute realtime certification remains separate and unresolved. No phase advancement based on this check alone.' >> "$GITHUB_STEP_SUMMARY"
 
+  physical_qualification_tool:
+    name: macOS local qualification application (packaging and smoke test)
+    needs: build
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[physical-audit]')
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.14-macOS-ARM64-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Package and smoke-test local macOS application
+        run: bash Tools/PackagePhysicalQualification.sh audit-runner/LaBatterieVisualAudit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: La-Batterie-Qualification-Mac-ARM64
+          path: |
+            Qualification-La-Batterie-macOS-ARM64.zip
+            physical-launcher-smoke.txt
+          if-no-files-found: error
+
   certification:
     name: Endurance 60 min (${{ matrix.os }})
     needs: build

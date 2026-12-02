@@ -928,7 +928,7 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();
 
 #ifdef LB_VISUAL_AUDIT
 #include "AuditProcessMetrics.h"
-static bool auditAudio(const juce::File& out){
+static bool auditAudio(const juce::File& out,bool isolated=false){
     out.createDirectory();
     juce::String report;bool ok=true;
     auto check=[&](bool good,const juce::String& name){report+=(good?"PASS ":"FAIL ")+name+"\n";ok=ok&&good;};
@@ -954,7 +954,10 @@ static bool auditAudio(const juce::File& out){
         pages[2].state.store(0);pages[3].state.store(0);ordered=ordered&&Processor::earliestRequest(pages.get(),5)==-1;
         check(ordered,"earliest-deadline scheduler ignores free, filling and ready pages");
     }
-    auto root=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("lb-audio-audit","",false);
+    // Local qualification keeps every generated fixture within its own run folder.
+    const auto tempParent=isolated?out.getChildFile("work"):juce::File::getSpecialLocation(juce::File::tempDirectory);
+    if(isolated&&tempParent.createDirectory().failed())return false;
+    auto root=tempParent.getNonexistentChildFile("lb-audio-audit","",false);
     if(root.createDirectory().failed()){out.getChildFile("audio-audit.txt").replaceWithText("FAIL temporary directory");return false;}
     auto write=[&](const char* name,float left,float right,int channels,double sr){
         juce::WavAudioFormat format;
@@ -1702,7 +1705,9 @@ static bool auditAudio(const juce::File& out){
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI init;
     auto out=argc>1?juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1])):juce::File::getCurrentWorkingDirectory().getChildFile("visual-audit");
-    const bool audioOK=auditAudio(out);
+    const bool audioOnly=argc>2&&juce::String::fromUTF8(argv[2])=="--audio-only";
+    const bool audioOK=auditAudio(out,audioOnly);
+    if(audioOnly)return audioOK?0:1;
     Processor processor;
     Editor editor(processor);
     const bool visualOK=editor.audit(out);
