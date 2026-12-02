@@ -359,6 +359,10 @@ public:
                 else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else {streamUnderruns.fetch_add(1,std::memory_order_relaxed);classifyMissingPage(voiceIndex,(a/pageFrames)*pageFrames);}v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
                 outL[t]+=l*left;outR[t]+=r*right;v.pos+=step;
             }
+            // Retire a completed voice at the end of this render segment, including
+            // an exact block or MIDI-event boundary. A following note must reuse
+            // this free slot rather than steal a different, still audible voice.
+            if(v.pos>=double(len))v.slot=-1;
 #if defined(LB_VISUAL_AUDIT)
             if(auditDetailed){
                 const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-voiceBegan).count();
@@ -938,6 +942,78 @@ static bool auditAudio(const juce::File& out){
         for(int ch=0;ch<channels;++ch)for(int i=0;i<8;++i)data.setSample(ch,i,ch==0?left:right);
         return writer->writeFromAudioSampleBuffer(data,0,8);
     };
+    // Full-polyphony boundary regression. Voice 63 ends exactly when a new
+    // note arrives; voices 0..62 must remain audible, not be stolen.
+    {
+        auto writeBoundary=[&](const juce::File& file,int frames,float left,float right){
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(file);
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,2u,24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();
+            juce::AudioBuffer<float> data(2,frames);
+            for(int i=0;i<frames;++i){data.setSample(0,i,left);data.setSample(1,i,right);}
+            return writer->writeFromAudioSampleBuffer(data,0,frames);
+        };
+        auto exercise=[&](bool streamed,double hostRate,int blockSize,int shortLength,const char* description){
+            const auto directory=root.getNonexistentChildFile("voice-boundary","",false);
+            const int longLength=shortLength*2+512,newLength=512;
+            const bool ready=directory.createDirectory().wasOk()
+                &&writeBoundary(directory.getChildFile("36.wav"),longLength,.125f,-.0625f)
+                &&writeBoundary(directory.getChildFile("38.wav"),shortLength,.25f,.125f)
+                &&writeBoundary(directory.getChildFile("42.wav"),newLength,-.375f,.25f);
+            Processor p(root.getChildFile("empty-boundary"));
+            const bool loaded=ready&&p.importSource(directory,false)==3&&p.sampleCount()==3
+                &&p.streamedSamples.load()==(streamed?2:0);
+            bool matches=loaded;std::uint64_t frames=0;double maxError=0.;
+            if(loaded){
+                p.setNonRealtime(!streamed);p.prepareToPlay(hostRate,blockSize);
+                const int scale=hostRate==96000.?2:1;
+                const int at=shortLength*scale;
+                const int end=longLength*scale+blockSize;
+                juce::AudioBuffer<float> audio(2,blockSize);
+                juce::MidiBuffer midi;midi.ensureSize(4096);
+                for(int pos=0;pos<end;pos+=blockSize){
+                    if(streamed&&!p.auditAwaitPendingPages()){matches=false;break;}
+                    midi.clear();
+                    if(pos==0){
+                        for(int i=0;i<63;++i)midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)2),0);
+                        midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)7),0);
+                    }
+                    if(at>=pos&&at<pos+blockSize)
+                        midi.addEvent(juce::MidiMessage::noteOn(1,42,(juce::uint8)11),at-pos);
+                    p.processBlock(audio,midi);
+                    for(int i=0;i<blockSize;++i){
+                        const int frame=pos+i;
+                        const double longGain=frame<longLength*scale?126./127.:0.;
+                        const double shortGain=frame<at?7./127.:0.;
+                        const double newGain=frame>=at&&frame<at+newLength*scale?11./127.:0.;
+                        const double l=.125*longGain+.25*shortGain-.375*newGain;
+                        const double r=-.0625*longGain+.125*shortGain+.25*newGain;
+                        const double actualL=audio.getSample(0,i),actualR=audio.getSample(1,i);
+                        if(!std::isfinite(actualL)||!std::isfinite(actualR)){matches=false;continue;}
+                        const auto error=std::max(std::abs(actualL-l),std::abs(actualR-r));
+                        maxError=std::max(maxError,error);
+                        if(error>1.e-5)matches=false;
+                    }
+                    frames+=blockSize;
+                    if(!matches)break;
+                }
+                if(streamed&&!p.auditAwaitPendingPages())matches=false;
+                matches=matches&&frames==std::uint64_t((end+blockSize-1)/blockSize)*blockSize
+                    &&p.peakVoices.load()==64&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
+                    &&p.offlineReads.load()==0&&(!streamed||p.streamReads.load()>0);
+            }
+            check(matches,description);
+            report+="VOICE BOUNDARY CONTROL: "+juce::String(description)+" frames="+juce::String((juce::int64)frames)
+                +" peak error="+juce::String(maxError,9)+" underruns="+juce::String((juce::int64)p.streamUnderruns.load())+"\n";
+        };
+        exercise(false,48000.,512,512,"64 voices: exact block end reuses completed RAM voice");
+        exercise(false,48000.,1024,512,"64 voices: exact MIDI segment end reuses completed RAM voice");
+        exercise(false,96000.,1024,512,"64 voices: fractional-rate block end reuses completed RAM voice");
+        exercise(true,48000.,512,66048,"64 voices: exact streamed tail end reuses completed voice");
+    }
     bool written=true;
     written=write("36_v001_rr01.wav",.1f,.1f,1,48000)&&written;
     written=write("36_v001_rr03.wav",.2f,.2f,1,48000)&&written;
