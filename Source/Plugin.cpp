@@ -1769,7 +1769,8 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out,int sing
                 const int end=offset+(int)std::ceil(double(t.frames)/step)+block*2;
                 double pos=0.;
                 for(int at=0;at<end;at+=block){
-                    if(!p.auditAwaitPendingPages()){matches=false;break;}
+                    // RAM-only groups have no disk-page cache; only streamed groups need to await pages.
+                    if(streamed>0&&!p.auditAwaitPendingPages()){matches=false;break;}
                     midi.clear();if(at==0)midi.addEvent(juce::MidiMessage::noteOn(1,t.note,(juce::uint8)t.velocity),offset);
                     p.processBlock(audio,midi);
                     for(int i=0;i<block;++i){
@@ -1795,7 +1796,7 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out,int sing
                 if(matches&&pos>=t.frames)++checked;
                 else break;
             }
-            check(p.auditAwaitPendingPages()&&checked==expectedTakes&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
+            check((streamed==0||p.auditAwaitPendingPages())&&checked==expectedTakes&&p.streamUnderruns.load()==0&&p.pageReadFailures.load()==0
                 &&(streamed>0?p.streamReads.load()>0:p.streamReads.load()==0)&&p.offlineReads.load()==0,"all acoustic takes compared, expected streaming, zero underruns and read errors");
             report+="ACOUSTIC CONTROL: takes="+juce::String(checked)+" frames="+juce::String((juce::int64)totalFrames)
                 +" streaming reads="+juce::String((juce::int64)p.streamReads.load())
