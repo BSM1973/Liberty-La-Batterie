@@ -38,7 +38,8 @@ func makeProcess(folder: URL, full: Bool) throws -> (Process, FileHandle) {
     let p = Process()
     p.executableURL = worker
     p.currentDirectoryURL = folder
-    p.arguments = ["rapport", "--audio-only"]
+    // Do not depend on the working directory after native GUI initialization.
+    p.arguments = [folder.appendingPathComponent("rapport", isDirectory: true).path, "--audio-only"]
     var env = ProcessInfo.processInfo.environment
     env.removeValue(forKey: "LB_HOST_ENGINE_TRACE")
     env.removeValue(forKey: "LB_HOST_PACED")
@@ -57,7 +58,7 @@ func reportPassed(_ folder: URL, _ code: Int32) -> Bool {
     guard code == 0,
           let report = try? String(contentsOf: folder.appendingPathComponent("rapport/audio-audit.txt"), encoding: .utf8)
     else { return false }
-    return report.split(separator: "\n").last == "AUDIO AUDIT PASS"
+    return report.split(whereSeparator: { $0.isNewline }).last.map(String.init) == "AUDIO AUDIT PASS"
 }
 func cleanWork(_ folder: URL) {
     let work = folder.appendingPathComponent("rapport/work", isDirectory: true)
@@ -68,21 +69,44 @@ func cleanWork(_ folder: URL) {
 
 // CI exercises the same child-process launch and report verification without
 // pretending that an abbreviated smoke test is the physical 60-minute result.
-if CommandLine.arguments.contains("--self-test") {
+func runSelfTest(evidenceDirectory: URL) -> Int32 {
     do {
-        let folder = try makeRunFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let (p, handle) = try makeProcess(folder: folder, full: false)
-        try p.run()
+        let fm = FileManager.default
+        // Explicit CI-owned evidence directory. Keep report and child log even on failure.
+        try fm.createDirectory(at: evidenceDirectory, withIntermediateDirectories: false)
+        let (p, handle) = try makeProcess(folder: evidenceDirectory, full: false)
+        do { try p.run() } catch { handle.closeFile(); throw error }
         p.waitUntilExit()
         handle.closeFile()
-        let ok = reportPassed(folder, p.terminationStatus)
+        let ok = p.terminationReason == .exit && reportPassed(evidenceDirectory, p.terminationStatus)
+        print("PHYSICAL LAUNCHER CHILD: reason=\(p.terminationReason.rawValue) exit=\(p.terminationStatus)")
+        let report = evidenceDirectory.appendingPathComponent("rapport/audio-audit.txt")
+        let log = evidenceDirectory.appendingPathComponent("journal.txt")
+        print("PHYSICAL LAUNCHER REPORT PRESENT: \(fm.fileExists(atPath: report.path))")
+        if let text = try? String(contentsOf: report, encoding: .utf8) {
+            for line in text.split(whereSeparator: { $0.isNewline }) where line.hasPrefix("FAIL ") || line.hasPrefix("AUDIO AUDIT ") {
+                print(line)
+            }
+        }
+        if !ok, let text = try? String(contentsOf: log, encoding: .utf8) {
+            print("PHYSICAL LAUNCHER CHILD LOG (tail):")
+            print(String(text.suffix(16000)))
+        }
+        cleanWork(evidenceDirectory)
         print(ok ? "PHYSICAL LAUNCHER SELF-TEST PASS" : "PHYSICAL LAUNCHER SELF-TEST FAIL")
-        exit(ok ? 0 : 1)
+        return ok ? 0 : 1
     } catch {
         fputs("PHYSICAL LAUNCHER SELF-TEST FAIL: \(error)\n", stderr)
+        return 1
+    }
+}
+if let index = CommandLine.arguments.firstIndex(of: "--self-test") {
+    guard CommandLine.arguments.indices.contains(index + 1) else {
+        fputs("PHYSICAL LAUNCHER SELF-TEST FAIL: evidence path missing\n", stderr)
         exit(1)
     }
+    let evidence = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
+    exit(runSelfTest(evidenceDirectory: evidence))
 }
 
 final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate {

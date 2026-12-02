@@ -352,12 +352,21 @@ jobs:
           tar -xf audit-package/audit-runner.tar -C audit-runner
       - name: Package and smoke-test local macOS application
         run: bash Tools/PackagePhysicalQualification.sh audit-runner/LaBatterieVisualAudit "$GITHUB_SHA"
+      - name: Preserve local application smoke evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: La-Batterie-Qualification-Mac-smoke-evidence
+          path: |
+            physical-launcher-smoke.txt
+            physical-launcher-evidence/journal.txt
+            physical-launcher-evidence/qualification.txt
+            physical-launcher-evidence/rapport/audio-audit.txt
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: La-Batterie-Qualification-Mac-ARM64
-          path: |
-            Qualification-La-Batterie-macOS-ARM64.zip
-            physical-launcher-smoke.txt
+          path: Qualification-La-Batterie-macOS-ARM64.zip
           if-no-files-found: error
 
   certification:

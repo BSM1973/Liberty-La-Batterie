@@ -31,6 +31,6 @@ lipo "$app/Contents/Resources/LaBatterieVisualAudit" -verify_arch arm64
 codesign --force --sign - "$app/Contents/Resources/LaBatterieVisualAudit"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-"$app/Contents/MacOS/Qualification" --self-test | tee physical-launcher-smoke.txt
+"$app/Contents/MacOS/Qualification" --self-test "$PWD/physical-launcher-evidence" 2>&1 | tee physical-launcher-smoke.txt
 grep -Fx "PHYSICAL LAUNCHER SELF-TEST PASS" physical-launcher-smoke.txt
 ditto -c -k --keepParent "$app" "Qualification-La-Batterie-macOS-ARM64.zip"
