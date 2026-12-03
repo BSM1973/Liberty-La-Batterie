@@ -239,10 +239,20 @@ public:
     bool auditInstallMultimic(const std::vector<lb::multimic::IndexedTake>& takes,
         const lb::multimic::Routes& routes,juce::AudioFormatManager& formats,
         bool expanded,int attack=65536,int page=16384,std::uint64_t budget=256ull*1024*1024){
+        // Quiescent audit control thread only. Bound the combined old/new PCM
+        // footprint; never discard the active bank to make a failed load fit.
+        const auto oldBytes=auditMultimic?auditMultimic->residentBytes():0;
+        const auto plan=lb::multimic::planCache(takes,attack,page,budget,expanded);
+        if(!plan.slots||oldBytes>budget||plan.pcmBytes>budget-oldBytes)return false;
         auto prepared=lb::multimic::ExperimentalPlayer::prepare(takes,routes,formats,rate,expanded,attack,page,budget);
         if(!prepared)return false;
-        // Test harness is quiescent during installation/destruction.
-        const juce::ScopedLock lock(getCallbackLock());resetVoices();auditMultimic=std::move(prepared);return true;
+        std::unique_ptr<lb::multimic::ExperimentalPlayer> retired;
+        {
+            const juce::ScopedLock lock(getCallbackLock());resetVoices();
+            retired=std::move(auditMultimic);auditMultimic=std::move(prepared);
+        }
+        // Join the retired disk worker outside the callback lock.
+        retired.reset();return true;
     }
     std::unique_ptr<juce::XmlElement> auditSaveMultimicBank(const juce::File* portableRoot=nullptr) const {
         return auditMultimic?auditMultimic->saveBank(portableRoot):nullptr;
@@ -267,7 +277,9 @@ public:
         error.clear();return true;
     }
     void auditRemoveMultimic(){
-        const juce::ScopedLock lock(getCallbackLock());auditMultimic.reset();resetVoices();
+        std::unique_ptr<lb::multimic::ExperimentalPlayer> retired;
+        {const juce::ScopedLock lock(getCallbackLock());retired=std::move(auditMultimic);resetVoices();}
+        retired.reset();
     }
 #endif
     std::array<std::atomic<int>,slots> pending{};
@@ -2166,6 +2178,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         bool distinctRR=false,velocityPCM=false,levelPCM=false,panPCM=false,muteTail=false,soloPCM=false,restoreParams=false;
         bool rampPCM=false,rampRetarget=false,manifestPCM=false,manifestMissing=false,manifestInvalid=false;
         bool portablePCM=false,hashReject=false,pathReject=false,repeatedRestore=false,fractionalRamp=false;
+        bool combinedBudget=false,detachReinstall=false;
         {
             const auto controlDir=dir.getChildFile("distinct-control");
             bool ready=controlDir.createDirectory().wasOk();
@@ -2295,6 +2308,22 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                             }
                         }
                         auto* prior=migrated.auditMultimic.get();
+                        const auto plan=planCache(controlIndex.takes,65536,16384,256ull*1024*1024,true);
+                        if(plan.slots&&plan.pcmBytes>0){
+                            combinedBudget=!migrated.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true,
+                                65536,16384,plan.pcmBytes)&&migrated.auditMultimic.get()==prior;
+                            midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                            migrated.processBlock(audio,midi);combinedBudget=combinedBudget&&equals(.25f,.125f);
+                            migrated.auditRemoveMultimic();
+                            detachReinstall=!migrated.auditMultimic&&migrated.auditInstallMultimic(
+                                controlIndex.takes,controlRoutes,formats,true,65536,16384,plan.pcmBytes);
+                            if(detachReinstall){
+                                midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                                migrated.processBlock(audio,midi);detachReinstall=equals(.125f,.25f)&&
+                                    migrated.auditMultimic->residentBytes()==plan.pcmBytes;
+                            }
+                            prior=migrated.auditMultimic.get();
+                        }
                         auto altered=juce::parseXML(portable->toString());
                         auto* t=altered?altered->getChildByName("Take"):nullptr;
                         auto* st=t?t->getChildByName("Stem"):nullptr;
@@ -2400,6 +2429,8 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(pathReject,"multimic advanced portable path traversal rejected");
         check(repeatedRestore,"multimic advanced twelve bank reloads exact resident PCM and RR reset");
         check(fractionalRamp,"multimic advanced fractional callback automation split 32 and 64");
+        check(combinedBudget,"multimic final combined replacement PCM budget preserves active RR");
+        check(detachReinstall,"multimic final detached bank reinstallation exact single bank budget");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

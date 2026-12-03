@@ -234,6 +234,8 @@ public:
         std::array<int,maxStrikes> heads;heads.fill(-1);
         std::array<int,maxVoices> next;next.fill(-1);
         for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
+            // RAM-only strikes have no page horizon, so skip window math.
+            if(voices[v].strike->firstStreamPage()<0)continue;
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
