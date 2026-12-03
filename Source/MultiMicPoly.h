@@ -2,6 +2,35 @@
 #include "MultiMicAsync.h"
 
 namespace lb::multimic {
+// Preparation-only profile planning; never changes the cache while running.
+// macOS expanded is a candidate based on measured continuity, not certification.
+struct CacheProfile { int slots=0,warmPages=0,lookahead=0;std::uint64_t pcmBytes=0; };
+inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,int page,
+                              std::uint64_t budget,bool preferExpanded) noexcept {
+    if(takes.empty()||takes.size()>128)return {};
+    for(int slots:{preferExpanded?12:6,6}){
+        std::uint64_t total=0;bool fits=true;
+        for(const auto& item:takes){
+            const auto bytes=AsyncStrike::pcmCost(item.take,attack,page,slots);
+            if(!bytes||bytes>budget-total){fits=false;break;}
+            total+=bytes;
+        }
+        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        if(slots==6)break;
+    }
+    return {};
+}
+// A voice's speculative window may not consume slots already pinned before it.
+// The immediate window is never truncated, even if it exceeds the budget.
+inline std::int64_t boundedFutureLast(std::int64_t first,std::int64_t last,
+        std::int64_t pinnedFirst,int pinnedCount,int slots,int span,std::int64_t immediateLast) noexcept {
+    if(first<0||last<first||span<=0||slots<=0)return last;
+    int before=0;
+    for(int n=0;pinnedFirst>=0&&n<pinnedCount;++n)
+        if(pinnedFirst+static_cast<std::int64_t>(n)*span<first)++before;
+    const auto limit=first+static_cast<std::int64_t>(std::max(1,slots-before)-1)*span;
+    return std::max(immediateLast,std::min(last,limit));
+}
 // Fixed voice pool and one shared disk worker. The prepared strikes are
 // immutable in identity and owned by this engine. Install before start;
 // no control-thread mutation while running. All audio calls have one owner.
@@ -19,7 +48,7 @@ private:
     std::atomic<std::uint64_t> reclaimedBytes{0},retiredReads{0},retiredErrors{0};
     std::size_t count=0;
     std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
-    std::uint64_t cancelledRequests=0,urgentRejects=0,speculativeEvictions=0;
+    std::uint64_t cancelledRequests=0,urgentRejects=0,speculativeEvictions=0,deferredSpeculative=0,trimmedSpeculative=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
@@ -175,6 +204,8 @@ public:
     std::uint64_t cancelledPageRequests() const noexcept{return cancelledRequests;}
     std::uint64_t urgentPageRejects() const noexcept{return urgentRejects;}
     std::uint64_t evictedSpeculativePages() const noexcept{return speculativeEvictions;}
+    std::uint64_t deferredSpeculativePages() const noexcept{return deferredSpeculative;}
+    std::uint64_t trimmedSpeculativePages() const noexcept{return trimmedSpeculative;}
     std::uint64_t pageReads() const noexcept{
         std::uint64_t n=retiredReads.load(std::memory_order_relaxed);for(std::size_t i=0;i<count;++i)if(live(i))n+=strikes[i]->pageReads();return n;
     }
@@ -202,6 +233,13 @@ public:
             const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
                 frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
             future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
+            if(future[v].valid&&lookahead>0){
+                auto& w=future[v];const auto& s=*voices[v].strike;
+                const auto bounded=boundedFutureLast(w.first,w.last,s.firstStreamPage(),
+                    primed[index],s.cacheSlots(),s.pageSpan(),current[v].valid?current[v].last:-1);
+                if(bounded<w.last)trimmedSpeculative+=static_cast<std::uint64_t>((w.last-bounded)/s.pageSpan());
+                w.last=bounded;
+            }
         }
         auto protectedPage=[&](std::size_t i,std::int64_t base,bool immediate){
             auto* s=strikes[i].get();
@@ -227,14 +265,21 @@ public:
                 const double position=static_cast<double>(voice.cursor.elapsed)*voice.cursor.step;
                 const auto delay=static_cast<std::uint64_t>(std::max(0.,(static_cast<double>(first)-position)/voice.cursor.step));
                 const auto due=clock+(pass?delay:0);
-                bool accepted=s.request(voice.cursor.generation,first,due);
-                if(!accepted&&!pass&&s.evictSpeculative([&](std::int64_t base){
+                using Result=AsyncStrike::RequestResult;
+                auto result=s.tryRequest(voice.cursor.generation,first,due);
+                if(result==Result::full&&pass){
+                    // All remaining speculative pages for this voice are
+                    // deferred until the next callback; never evict for them.
+                    deferredSpeculative+=static_cast<std::uint64_t>((w.last-first)/s.pageSpan()+1);
+                    break;
+                }
+                if(result==Result::full&&!pass&&s.evictSpeculative([&](std::int64_t base){
                     return protectedPage(voice.index,base,true);
                 },cancelledRequests)){
                     ++speculativeEvictions;
-                    accepted=s.request(voice.cursor.generation,first,due);
+                    result=s.tryRequest(voice.cursor.generation,first,due);
                 }
-                if(!accepted){++requestRejects;if(!pass)++urgentRejects;}
+                if(result!=Result::accepted){++requestRejects;if(!pass)++urgentRejects;}
             }
         }
     }

@@ -12,6 +12,7 @@ namespace lb::multimic {
 class AsyncStrike final {
 public:
     static constexpr int pageSlots=6,maxPageSlots=12;
+    enum class RequestResult { accepted, full, invalid, readFailed };
 private:
     enum State : int { freeSlot, requested, filling, readySlot, failed };
     struct Page {
@@ -70,20 +71,29 @@ public:
     AsyncStrike(const AsyncStrike&)=delete;
     AsyncStrike& operator=(const AsyncStrike&)=delete;
     ~AsyncStrike(){stopWorker.store(true,std::memory_order_release);if(worker.joinable())worker.join();}
+    // Identical PCM estimate used by planning and allocation. Zero is invalid.
+    static std::uint64_t pcmCost(const Take& take,int attackFrames,int pageFrames,int slots) noexcept {
+        if(slots<pageSlots||slots>maxPageSlots||validate(take)!=Status::valid||
+           attackFrames<1||attackFrames>65536||pageFrames<1||pageFrames>65536)return 0;
+        const auto length=take.stems[0].frames;
+        if(length>take.stems[0].rate*30.)return 0;
+        const auto a=std::min<std::int64_t>(length,attackFrames+1);
+        const auto p=length>a?std::min<std::int64_t>(length,pageFrames+1):0;
+        std::uint64_t memory=0;
+        for(std::size_t i=0;i<take.count;++i)
+            memory+=static_cast<std::uint64_t>(a+slots*p)*take.stems[i].channels*sizeof(float);
+        return memory;
+    }
     // Open and destroy only off the audio thread, with no outstanding audio users.
     static std::unique_ptr<AsyncStrike> open(const IndexedTake& index,const Routes& routing,
             juce::AudioFormatManager& formats,std::uint64_t generation,int attackFrames=65536,
             int pageFrames=16384,std::uint64_t budget=64ull*1024*1024,bool sharedWorker=false,int slots=pageSlots) {
-        if(slots<pageSlots||slots>maxPageSlots||!generation||validate(index.take)!=Status::valid||!validRoutes(routing)||
-           attackFrames<1||attackFrames>65536||pageFrames<1||pageFrames>65536)return {};
+        const auto memory=pcmCost(index.take,attackFrames,pageFrames,slots);
+        if(!generation||!validRoutes(routing)||!memory||memory>budget)return {};
         const auto length=index.take.stems[0].frames;
-        if(length>index.take.stems[0].rate*30.)return {};
         const int a=static_cast<int>(std::min<std::int64_t>(length,attackFrames+1));
         const int p=length>a?static_cast<int>(std::min<std::int64_t>(length,pageFrames+1)):0;
-        std::uint64_t memory=0;
-        for(std::size_t i=0;i<index.take.count;++i)
-            memory+=static_cast<std::uint64_t>(a+slots*p)*index.take.stems[i].channels*sizeof(float);
-        if(memory>budget)return {};
+
         try {
             auto result=std::unique_ptr<AsyncStrike>(new AsyncStrike(slots));
             result->take=index.take;result->routes=routing;result->epoch=generation;
@@ -244,22 +254,25 @@ public:
         if(a<0||a>=length()||std::min(a+1,length()-1)<attackCount)return -1;
         return (a/pageSize)*pageSize;
     }
-    bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
-        if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return false;
+    RequestResult tryRequest(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
+        if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return RequestResult::invalid;
         int available=-1;
         for(int i=0;i<slotCount;++i){
             auto& p=pages[i];const int state=p.state.load(std::memory_order_acquire);
             if(state==freeSlot){if(available<0)available=i;continue;}
             if(p.base==base){
-                if(state==failed)return false;
+                if(state==failed)return RequestResult::readFailed;
                 if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
                     if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
-                return true;
+                return RequestResult::accepted;
             }
         }
-        if(available<0)return false;
+        if(available<0)return RequestResult::full;
         auto& p=pages[available];p.base=base;p.deadline.store(due,std::memory_order_relaxed);
-        p.state.store(requested,std::memory_order_release);return true;
+        p.state.store(requested,std::memory_order_release);return RequestResult::accepted;
+    }
+    bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
+        return tryRequest(generation,base,due)==RequestResult::accepted;
     }
     // Never reclaim requested/filling slots. Caller must know that no voice
     // needs a ready page before releasing it (one audio-thread owner).

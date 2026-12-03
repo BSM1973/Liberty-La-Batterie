@@ -1998,6 +1998,33 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(expandedBudget,"multimic cache expanded slots bounded and PCM budget enforced");
         check(expandedCapacity,"multimic cache twelve synchronized pages and exact physical read count");
         check(expandedPCM,"multimic cache expanded slots preserve readable PCM and urgent reuse");
+
+        bool plannerOK=false,windowOK=false,statusOK=false;
+        if(index.takes.size()==1){
+            const auto cost6=AsyncStrike::pcmCost(index.takes[0].take,4,3,6);
+            const auto cost12=AsyncStrike::pcmCost(index.takes[0].take,4,3,12);
+            const auto expanded=planCache(index.takes,4,3,cost12,true);
+            const auto fallback=planCache(index.takes,4,3,cost6,true);
+            const auto standard=planCache(index.takes,4,3,cost12,false);
+            plannerOK=cost6>0&&cost12>cost6&&expanded.slots==12&&expanded.pcmBytes==cost12&&
+                expanded.warmPages==3&&expanded.lookahead==8192&&fallback.slots==6&&fallback.pcmBytes==cost6&&
+                standard.slots==6&&!planCache(index.takes,4,3,cost6-1,true).slots;
+            auto s=AsyncStrike::open(index.takes[0],routes,formats,302,4,3,cost6,true,6);
+            if(s){
+                using Result=AsyncStrike::RequestResult;
+                statusOK=s->tryRequest(301,3,0)==Result::invalid;
+                for(int base=3;base<=18;base+=3)statusOK=s->tryRequest(302,base,100)==Result::accepted&&statusOK;
+                statusOK=statusOK&&s->tryRequest(302,21,0)==Result::full&&
+                    s->tryRequest(302,3,0)==Result::accepted;
+            }
+        }
+        windowOK=boundedFutureLast(5120,16384,2048,3,12,1024,-1)==13312&&
+            boundedFutureLast(2048,16384,2048,3,12,1024,-1)==13312&&
+            boundedFutureLast(5120,16384,2048,3,12,1024,14336)==14336&&
+            boundedFutureLast(5120,7168,2048,3,12,1024,-1)==7168;
+        check(plannerOK,"multimic readiness bank PCM planner expanded fallback and insufficient budget");
+        check(windowOK,"multimic readiness speculative window respects pinned pages and immediate need");
+        check(statusOK,"multimic readiness explicit request status distinguishes full invalid and coalesced");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
@@ -2869,6 +2896,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     ok=ok&&files.size()==448&&index.status==ImportStatus::valid&&index.takes.size()==64;
     Routes routes{};
     for(int mic=0;mic<7;++mic)routes[static_cast<std::size_t>(mic)]=(mic%2==0?Matrix{1.f,0.f,0.f,0.f}:Matrix{0.f,0.f,1.f,0.f});
+    const auto plan=planCache(index.takes,attack,page,256ull*1024*1024,slots==12);
+    ok=ok&&plan.slots==slots&&plan.warmPages==warmPages&&plan.lookahead==lookahead;
     juce::String report;
     {
         PolyStream engine;
@@ -2881,7 +2910,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const auto warmReads=engine.pageReads();
             const auto memory=engine.residentBytes();
             const auto expectedMemory=448ull*(2049ull+static_cast<std::uint64_t>(slots)*1025ull)*sizeof(float);
-            ok=ok&&memory==expectedMemory;
+            ok=ok&&memory==expectedMemory&&memory==plan.pcmBytes;
             const double step=sourceRate/rate;
             const int duration=static_cast<int>(std::ceil(length/step));
             const int cycle=((duration+3*block+block-1)/block)*block;
@@ -2951,6 +2980,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " cancelled_requests="+juce::String(static_cast<juce::int64>(engine.cancelledPageRequests()))+
                 " urgent_rejects="+juce::String(static_cast<juce::int64>(engine.urgentPageRejects()))+
                 " speculative_evictions="+juce::String(static_cast<juce::int64>(engine.evictedSpeculativePages()))+
+                " deferred_speculative="+juce::String(static_cast<juce::int64>(engine.deferredSpeculativePages()))+
+                " trimmed_speculative="+juce::String(static_cast<juce::int64>(engine.trimmedSpeculativePages()))+
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+

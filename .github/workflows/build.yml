@@ -568,6 +568,11 @@ jobs:
       matrix:
         include:
           - {os: macos-15, seconds: 60, rate: 44100, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: macos-15, seconds: 60, rate: 44100, buffer: 32, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: macos-15, seconds: 60, rate: 48000, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: macos-15, seconds: 60, rate: 96000, buffer: 32, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: macos-15, seconds: 60, rate: 96000, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: macos-15, seconds: 60, rate: 192000, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
           - {os: macos-15, seconds: 60, rate: 48000, buffer: 32, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
           - {os: macos-15, seconds: 60, rate: 192000, buffer: 32, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
           - {os: macos-15, seconds: 300, rate: 48000, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
