@@ -1,6 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
 #include "MultiMicImport.h"
+#include "MultiMicVoice.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1075,6 +1076,91 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         invalid.add(dir.getChildFile("38_v080_rr01_close1.flac"));invalid.add(b);
         check(importIndex(invalid,plan,formats).status==ImportStatus::unreadable,"multimic import missing source file rejected");
         check(dir.deleteRecursively(),"multimic import fixture cleanup");
+    }
+
+
+    {
+        using namespace lb::multimic;
+        Take take{};take.note=38;take.velocity=40;take.roundRobin=1;take.count=2;
+        take.stems[0]={Role::closePrimary,1,48000.,8,0};
+        take.stems[1]={Role::roomLeft,1,48000.,8,0};
+        std::array<float,8> close{{0.f,.5f,-.25f,0.f,.125f,0.f,-.5f,.25f}};
+        std::array<float,8> room{{0.f,.25f,-.125f,0.f,.0625f,0.f,-.25f,.125f}};
+        std::array<PcmView,capacity> pcm{};
+        pcm[0]={close.data(),nullptr,8};pcm[1]={room.data(),nullptr,8};
+        Routes routes{};routes[0]={1.f,0.f,0.f,0.f};routes[1]={0.f,0.f,2.f,0.f};
+        PreparedStrike prepared;
+        check(prepareStrike(prepared,take,pcm,routes),"multimic voice prepares two aligned PCM stems");
+        auto invalid=pcm;invalid[1].frames=7;PreparedStrike rejected;
+        check(!prepareStrike(rejected,take,invalid,routes)&&!rejected.ready,"multimic voice rejects inconsistent PCM length");
+        invalid=pcm;invalid[1].left=nullptr;
+        check(!prepareStrike(rejected,take,invalid,routes),"multimic voice rejects missing PCM");
+        invalid=pcm;invalid[0].right=room.data();
+        check(!prepareStrike(rejected,take,invalid,routes),"multimic voice rejects invalid mono view");
+        StrikeVoice voice;
+        check(!voice.start(rejected,48000.,127)&&!voice.active(),"multimic voice rejects unprepared strike");
+        check(!voice.start(prepared,0.,127)&&!voice.active(),"multimic voice rejects invalid host rate");
+        check(voice.start(prepared,48000.,127),"multimic voice starts shared clock");
+        std::array<float,16> l{},r{};l.fill(.125f);r.fill(-.125f);
+        const int n=voice.render(l.data(),r.data(),16,3);
+        bool offset=true,aligned=true,tail=true;
+        for(int i=0;i<3;++i)offset=offset&&l[i]==.125f&&r[i]==-.125f;
+        for(int i=0;i<8;++i)aligned=aligned&&l[i+3]==.125f+close[i]&&r[i+3]==-.125f+2.f*room[i];
+        for(int i=11;i<16;++i)tail=tail&&l[i]==.125f&&r[i]==-.125f;
+        check(offset,"multimic voice sample accurate block offset");
+        check(aligned,"multimic voice both stems share exact source positions");
+        check(n==8&&tail&&!voice.active(),"multimic voice exact end and additive tail preservation");
+        check(voice.start(prepared,96000.,64),"multimic voice fractional rate starts");
+        l.fill(0.f);r.fill(0.f);voice.render(l.data(),r.data(),5);
+        voice.render(l.data()+5,r.data()+5,11);
+        bool fraction=true;
+        for(int i=0;i<16;++i){
+            const int a=i/2,z=std::min(a+1,7);
+            const double x=close[a]+(close[z]-close[a])*(i%2*.5);
+            const double expect=x*64./127.;
+            fraction=fraction&&std::abs(l[i]-expect)<1.e-6&&std::abs(r[i]-expect)<1.e-6;
+        }
+        check(fraction&&!voice.active(),"multimic voice fractional interpolation shared across blocks");
+        check(voice.start(prepared,96000.,64),"multimic voice restart deterministic");
+        std::array<float,16> wholeL{},wholeR{};voice.render(wholeL.data(),wholeR.data(),16);
+        check(l==wholeL&&r==wholeR,"multimic voice identical result across block splits");
+        auto inverseRoutes=routes;inverseRoutes[1]={-2.f,0.f,0.f,0.f};
+        PreparedStrike inverse;
+        const bool inversionPrepared=prepareStrike(inverse,take,pcm,inverseRoutes);
+        std::array<float,8> nullL{},nullR{};
+        if(inversionPrepared&&voice.start(inverse,48000.,127))voice.render(nullL.data(),nullR.data(),8);
+        check(inversionPrepared&&std::all_of(nullL.begin(),nullL.end(),[](float v){return v==0.f;}),"multimic voice aligned synthetic polarity null");
+        PreparedStrike second,high;
+        auto t2=take;t2.roundRobin=3;
+        auto th=take;th.velocity=100;
+        const bool more=prepareStrike(second,t2,pcm,routes)&&prepareStrike(high,th,pcm,routes);
+        std::array<StrikeLayer,2> layers{};
+        const bool indexed=more&&layers[0].add(second)&&layers[0].add(prepared)&&layers[1].add(high);
+        check(indexed&&layers[0].count==2&&layers[0].entries[0]==&prepared,"multimic voice sparse RR set sorted");
+        check(indexed&&!layers[0].add(prepared)&&!layers[0].add(high),"multimic voice rejects duplicate RR and mixed velocity");
+        auto* low=selectLayer(layers.data(),layers.size(),38,70);
+        auto* upper=selectLayer(layers.data(),layers.size(),38,120);
+        check(low==&layers[0]&&upper==&layers[1]&&selectLayer(layers.data(),layers.size(),38,1)==low&&
+            !selectLayer(layers.data(),layers.size(),36,80),"multimic voice velocity layer threshold and note match");
+        bool cycle=false,failedStable=false;
+        if(low&&low->count==2){
+            failedStable=!low->trigger(voice,0.,70)&&low->next==0;
+            cycle=low->trigger(voice,48000.,70)&&voice.strike==&prepared&&
+                low->trigger(voice,48000.,70)&&voice.strike==&second&&
+                low->trigger(voice,48000.,70)&&voice.strike==&prepared;
+        }
+        check(failedStable,"multimic voice failed trigger does not advance RR");
+        check(cycle,"multimic voice RR advances once per complete strike");
+        voice.stop();
+        check(!voice.active()&&voice.render(l.data(),r.data(),16)==0,"multimic voice explicit stop");
+        Take legacy=take;legacy.count=1;legacy.stems[0]={Role::legacyStereo,2,48000.,8,0};
+        auto stereoPcm=pcm;stereoPcm[0].right=room.data();
+        Routes stereoRoute{};stereoRoute[0]={1.f,0.f,0.f,1.f};
+        PreparedStrike stereo;
+        std::array<float,8> sl{},sr{};
+        const bool legacyOK=prepareStrike(stereo,legacy,stereoPcm,stereoRoute)&&voice.start(stereo,48000.,127);
+        if(legacyOK)voice.render(sl.data(),sr.data(),8);
+        check(legacyOK&&sl==close&&sr==room,"multimic voice legacy stereo identity PCM");
     }
 
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
