@@ -79,6 +79,18 @@ public:
             return p;
         }catch(...){return {};}
     }
+    // The existing pan parameter has a 0.01 step. Normalized conversion
+    // and snapping can leave the endpoint a few float ULPs inside the
+    // range. sqrt(1-pan) amplifies that error into audible-side leakage.
+    // Canonicalize only the numerical endpoint, not any real pan step.
+    static float canonicalPan(float value) noexcept {
+        if(!std::isfinite(value))return 0.f;
+        constexpr float endpointTolerance=4.f*std::numeric_limits<float>::epsilon();
+        const float p=juce::jlimit(-1.f,1.f,value);
+        if(p>=1.f-endpointTolerance)return 1.f;
+        if(p<=-1.f+endpointTolerance)return -1.f;
+        return p;
+    }
     struct NoteGain {float left=1.f,right=1.f;};
     using NoteGains=std::array<NoteGain,128>;
     void setNoteGains(const NoteGains& controls) noexcept {

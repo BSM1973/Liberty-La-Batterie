@@ -467,7 +467,7 @@ public:
                 const bool audible=mute[i]->load(std::memory_order_relaxed)<0.5f&&
                     (!anySolo||solo[i]->load(std::memory_order_relaxed)>0.5f);
                 const float level=audible?juce::Decibels::decibelsToGain(gain[i]->load(std::memory_order_relaxed)):0.f;
-                const float p=juce::jlimit(-1.f,1.f,pan[i]->load(std::memory_order_relaxed));
+                const float p=lb::multimic::ExperimentalPlayer::canonicalPan(pan[i]->load(std::memory_order_relaxed));
                 controls[static_cast<std::size_t>(note)]={level*std::sqrt(1.f-juce::jmax(0.f,p)),
                     level*std::sqrt(1.f+juce::jmin(0.f,p))};
             }
@@ -2184,8 +2184,17 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 set("gain",0,-6.f);hit(36,127);
                 const float gain6=juce::Decibels::decibelsToGain(-6.f);
                 levelPCM=equals(.375f*gain6,.25f*gain6);
-                set("pan",0,1.f);hit(36,127);panPCM=equals(0.f,.25f*gain6);
-                set("pan",0,-1.f);hit(36,127);panPCM=panPCM&&equals(.375f*gain6,0.f);
+                auto panDiagnostic=[&](Processor& processor,const char* tag){
+                    const float raw=processor.state.getRawParameterValue(id("pan",0))->load();
+                    report+="MULTIMIC PAN "+juce::String(tag)+" raw="+juce::String(static_cast<double>(raw),12)+
+                        " canonical="+juce::String(static_cast<double>(ExperimentalPlayer::canonicalPan(raw)),12)+
+                        " pcm_left="+juce::String(static_cast<double>(audio.getSample(0,0)),12)+
+                        " pcm_right="+juce::String(static_cast<double>(audio.getSample(1,0)),12)+"\n";
+                };
+                set("pan",0,1.f);hit(36,127);panDiagnostic(p,"right");
+                panPCM=equals(0.f,.25f*gain6)&&audio.getMagnitude(0,audio.getNumSamples())==0.f;
+                set("pan",0,-1.f);hit(36,127);panDiagnostic(p,"left");
+                panPCM=panPCM&&equals(.375f*gain6,0.f)&&audio.getMagnitude(1,audio.getNumSamples())==0.f;
                 set("gain",0,0.f);set("pan",0,0.f);
                 set("solo",1,1.f);hit(36,127);soloPCM=equals(0.f,0.f);
                 hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
@@ -2207,13 +2216,19 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 restored.prepareToPlay(48000.,128);
                 restoreParams=!restored.auditMultimic&&restored.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true);
                 audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,36,static_cast<juce::uint8>(127)),0);
-                restored.processBlock(audio,midi);restoreParams=restoreParams&&equals(0.f,.25f*gain6);
+                restored.processBlock(audio,midi);panDiagnostic(restored,"restored_right");
+                restoreParams=restoreParams&&equals(0.f,.25f*gain6)&&audio.getMagnitude(0,audio.getNumSamples())==0.f;
             }
         }
         check(distinctRR,"multimic control distinct WAV sparse round robin PCM cycle");
         check(velocityPCM,"multimic control independent velocity layer PCM");
         check(levelPCM,"multimic control processor pad volume coefficient");
         check(panPCM,"multimic control processor stereo pan extremes");
+        check(ExperimentalPlayer::canonicalPan(std::nextafter(1.f,0.f))==1.f&&
+            ExperimentalPlayer::canonicalPan(std::nextafter(-1.f,0.f))==-1.f&&
+            ExperimentalPlayer::canonicalPan(.99f)==.99f&&ExperimentalPlayer::canonicalPan(-.99f)==-.99f&&
+            ExperimentalPlayer::canonicalPan(0.f)==0.f,
+            "multimic control numerical pan endpoints and unchanged adjacent steps");
         check(muteTail,"multimic control mute active tail keeps sample clock");
         check(soloPCM,"multimic control solo isolation and mute precedence");
         check(restoreParams,"multimic control existing pad parameters restored with explicit bank preparation");

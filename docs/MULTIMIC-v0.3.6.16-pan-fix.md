@@ -1,0 +1,5 @@
+# v0.3.6.16 corrective build — macOS pan endpoints
+
+Run 47111906114: Windows native audit passed; macOS native audio audit failed exactly two assertions, stereo pan extremes and restored pad parameters. All other new controls passed. Both builds compiled; acoustic and endurance jobs skipped by dependency. Logs did not include raw pan values, so endpoint roundoff is a targeted hypothesis, not a confirmed root cause.
+
+Canonicalize only values within four float epsilons of +/-1 in the audit-only multimic path. The parameter step is 0.01, much larger than this numerical correction. Interior pan law and all original PCM comparison tolerances remain unchanged. Require exact silent channel for the extreme positions and restored extreme, log raw parameter, canonical value and first PCM frame for each. Add one deterministic regression assertion using nextafter and adjacent 0.01 steps. No change to production stereo path, mixer, state schema or release version. All 34 endurance jobs and acoustic controls retained. No advancement to v0.3.6.17 until green.
