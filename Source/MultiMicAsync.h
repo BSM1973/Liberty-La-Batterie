@@ -1,0 +1,200 @@
+#pragma once
+#include "MultiMicStream.h"
+#include <atomic>
+#include <thread>
+#include <chrono>
+
+namespace lb::multimic {
+// Single audio-thread owner and one disk worker. The owner alone requests
+// and releases slots. A ready slot is immutable until explicitly released.
+// No reader, allocation, wait or mutex is used by the audio-side methods.
+class AsyncStrike final {
+public:
+    static constexpr int pageSlots=6;
+private:
+    enum State : int { freeSlot, requested, filling, readySlot, failed };
+    struct Page {
+        std::atomic<int> state{freeSlot};
+        std::int64_t base=-1;
+        std::atomic<std::uint64_t> deadline{0};
+        std::array<juce::AudioBuffer<float>,capacity> pcm;
+    };
+    Take take{};
+    Routes routes{};
+    std::array<std::unique_ptr<juce::AudioFormatReader>,capacity> readers;
+    std::array<juce::AudioBuffer<float>,capacity> attack;
+    std::array<Page,pageSlots> pages;
+    int attackCount=0,pageSize=0;
+    std::uint64_t bytes=0,epoch=0;
+    std::atomic<bool> stopWorker{false};
+    std::atomic<std::uint64_t> diskReads{0},readErrors{0};
+    std::thread worker;
+    AsyncStrike()=default;
+    static bool decode(juce::AudioFormatReader& reader,juce::AudioBuffer<float>& dest,
+                       int count,std::int64_t base,int channels) {
+        dest.clear();
+        if(!reader.read(&dest,0,count,base,true,channels==2))return false;
+        for(int ch=0;ch<channels;++ch)for(int n=0;n<count;++n)
+            if(!std::isfinite(dest.getSample(ch,n)))return false;
+        return true;
+    }
+    void work() noexcept {
+        while(!stopWorker.load(std::memory_order_acquire)){
+            int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
+            for(int i=0;i<pageSlots;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
+                const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
+                if(best<0||deadline<due){best=i;due=deadline;}
+            }
+            if(best<0){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
+            auto& p=pages[best];
+            int expected=requested;
+            if(!p.state.compare_exchange_strong(expected,filling,std::memory_order_acq_rel))continue;
+            const int count=static_cast<int>(std::min<std::int64_t>(pageSize+1,length()-p.base));
+            bool ok=true;
+            try {
+                for(std::size_t i=0;i<take.count;++i){
+                    if(!decode(*readers[i],p.pcm[i],count,p.base,take.stems[i].channels)){ok=false;break;}
+                    diskReads.fetch_add(1,std::memory_order_relaxed);
+                }
+            }catch(...){ok=false;}
+            if(!ok)readErrors.fetch_add(1,std::memory_order_relaxed);
+            p.state.store(ok?readySlot:failed,std::memory_order_release);
+        }
+    }
+public:
+    AsyncStrike(const AsyncStrike&)=delete;
+    AsyncStrike& operator=(const AsyncStrike&)=delete;
+    ~AsyncStrike(){stopWorker.store(true,std::memory_order_release);if(worker.joinable())worker.join();}
+    // Open and destroy only off the audio thread, with no outstanding audio users.
+    static std::unique_ptr<AsyncStrike> open(const IndexedTake& index,const Routes& routing,
+            juce::AudioFormatManager& formats,std::uint64_t generation,int attackFrames=65536,
+            int pageFrames=16384,std::uint64_t budget=64ull*1024*1024) {
+        if(!generation||validate(index.take)!=Status::valid||!validRoutes(routing)||
+           attackFrames<1||attackFrames>65536||pageFrames<1||pageFrames>65536)return {};
+        const auto length=index.take.stems[0].frames;
+        if(length>index.take.stems[0].rate*30.)return {};
+        const int a=static_cast<int>(std::min<std::int64_t>(length,attackFrames+1));
+        const int p=length>a?static_cast<int>(std::min<std::int64_t>(length,pageFrames+1)):0;
+        std::uint64_t memory=0;
+        for(std::size_t i=0;i<index.take.count;++i)
+            memory+=static_cast<std::uint64_t>(a+pageSlots*p)*index.take.stems[i].channels*sizeof(float);
+        if(memory>budget)return {};
+        try {
+            auto result=std::unique_ptr<AsyncStrike>(new AsyncStrike());
+            result->take=index.take;result->routes=routing;result->epoch=generation;
+            result->attackCount=a;result->pageSize=pageFrames;result->bytes=memory;
+            for(std::size_t i=0;i<index.take.count;++i){
+                const auto& meta=index.take.stems[i];auto& reader=result->readers[i];
+                reader.reset(formats.createReaderFor(index.files[i]));
+                if(!reader||reader->sampleRate!=meta.rate||reader->lengthInSamples!=meta.frames||
+                   reader->numChannels!=static_cast<unsigned>(meta.channels))return {};
+                result->attack[i].setSize(meta.channels,a);
+                if(!decode(*reader,result->attack[i],a,0,meta.channels))return {};
+                if(p>0)for(auto& page:result->pages)page.pcm[i].setSize(meta.channels,p);
+            }
+            if(p>0)result->worker=std::thread([raw=result.get()]{raw->work();});
+            return result;
+        }catch(...){return {};}
+    }
+    std::int64_t length() const noexcept{return take.stems[0].frames;}
+    double sourceRate() const noexcept{return take.stems[0].rate;}
+    std::uint64_t generation() const noexcept{return epoch;}
+    std::uint64_t residentBytes() const noexcept{return bytes;}
+    std::uint64_t pageReads() const noexcept{return diskReads.load(std::memory_order_relaxed);}
+    std::uint64_t errors() const noexcept{return readErrors.load(std::memory_order_relaxed);}
+    std::int64_t requiredPage(std::int64_t a) const noexcept {
+        if(a<0||a>=length()||std::min(a+1,length()-1)<attackCount)return -1;
+        return (a/pageSize)*pageSize;
+    }
+    bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
+        if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return false;
+        int available=-1;
+        for(int i=0;i<pageSlots;++i){
+            auto& p=pages[i];const int state=p.state.load(std::memory_order_acquire);
+            if(state==freeSlot){if(available<0)available=i;continue;}
+            if(p.base==base){
+                if(state==failed)return false;
+                if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
+                    if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
+                return true;
+            }
+        }
+        if(available<0)return false;
+        auto& p=pages[available];p.base=base;p.deadline.store(due,std::memory_order_relaxed);
+        p.state.store(requested,std::memory_order_release);return true;
+    }
+    // Never reclaim requested/filling slots. Caller must know that no voice
+    // needs a ready page before releasing it (one audio-thread owner).
+    bool release(std::uint64_t generation,std::int64_t base) noexcept {
+        if(generation!=epoch)return false;
+        for(auto& p:pages){
+            const int state=p.state.load(std::memory_order_acquire);
+            if((state==readySlot||state==failed)&&p.base==base){
+                p.state.store(freeSlot,std::memory_order_release);return true;
+            }
+        }
+        return false;
+    }
+    bool pageReady(std::uint64_t generation,std::int64_t base) const noexcept {
+        if(generation!=epoch)return false;
+        for(const auto& p:pages)if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base)return true;
+        return false;
+    }
+    bool frame(std::uint64_t generation,std::int64_t a,float fraction,Frame& out) const noexcept {
+        out={};
+        if(generation!=epoch||a<0||a>=length()||!std::isfinite(fraction)||fraction<0.f||fraction>1.f)return false;
+        const auto z=std::min(a+1,length()-1),base=requiredPage(a);
+        const Page* page=nullptr;
+        if(base>=0){
+            for(const auto& p:pages)if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
+            if(!page)return false;
+        }
+        const auto start=page?base:0;
+        Frames inputs{};
+        for(std::size_t i=0;i<take.count;++i){
+            const auto& pcm=page?page->pcm[i]:attack[i];
+            const int x=static_cast<int>(a-start),y=static_cast<int>(z-start);
+            const auto l=pcm.getSample(0,x);
+            inputs[i].left=l+(pcm.getSample(0,y)-l)*fraction;
+            if(take.stems[i].channels==2){
+                const auto r=pcm.getSample(1,x);
+                inputs[i].right=r+(pcm.getSample(1,y)-r)*fraction;
+            }
+        }
+        out=mixFrame(inputs,routes,take.count);return true;
+    }
+};
+// The sample clock never stalls on a miss. Silence applies to the whole
+// strike, not individual microphones; the caller owns prefetch/reclamation.
+struct AsyncCursor {
+    std::uint64_t generation=0,elapsed=0,underrunFrames=0;
+    double step=0.;
+    bool start(const AsyncStrike& strike,double hostRate) noexcept {
+        generation=0;elapsed=underrunFrames=0;step=0.;
+        if(!std::isfinite(hostRate)||hostRate<8000.||hostRate>192000.)return false;
+        generation=strike.generation();step=strike.sourceRate()/hostRate;return true;
+    }
+    bool prefetch(AsyncStrike& strike,int lookahead,std::uint64_t deadline) const noexcept {
+        if(generation!=strike.generation()||step<=0.||lookahead<0)return false;
+        const auto pos=static_cast<double>(elapsed)*step;
+        if(pos>=static_cast<double>(strike.length()))return false;
+        const auto future=std::min(static_cast<double>(strike.length()-1),pos+lookahead*step);
+        const auto base=strike.requiredPage(static_cast<std::int64_t>(future));
+        return base<0||strike.request(generation,base,deadline);
+    }
+    int render(const AsyncStrike& strike,float* l,float* r,int count) noexcept {
+        if(generation!=strike.generation()||step<=0.||!l||!r||l==r||count<=0)return 0;
+        int n=0;
+        for(;n<count;++n){
+            const auto pos=static_cast<double>(elapsed)*step;
+            if(pos>=static_cast<double>(strike.length()))break;
+            const auto a=static_cast<std::int64_t>(pos);Frame frame{};
+            if(strike.frame(generation,a,static_cast<float>(pos-a),frame)){
+                l[n]+=frame.left;r[n]+=frame.right;
+            }else ++underrunFrames;
+            ++elapsed;
+        }
+        return n;
+    }
+};
+} // namespace lb::multimic

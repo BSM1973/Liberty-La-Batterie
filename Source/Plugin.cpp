@@ -3,6 +3,7 @@
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
 #include "MultiMicStream.h"
+#include "MultiMicAsync.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1240,6 +1241,101 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         ties=ties&&queue.pop(request)&&request.strike==2&&!queue.pop(request);
         check(ties,"multimic stream stable ties and empty queue");
         strike.reset();check(dir.deleteRecursively(),"multimic stream reader lifetime and fixture cleanup");
+    }
+
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-async-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        auto make=[&](const char* name,int channels,int scale){
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(dir.getChildFile(name));
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,
+                static_cast<unsigned>(channels),24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();juce::AudioBuffer<float> pcm(channels,25);
+            for(int ch=0;ch<channels;++ch)for(int i=0;i<25;++i)
+                pcm.setSample(ch,i,static_cast<float>((i-12)*scale*(ch==0?1:-1))/128.f);
+            return writer->writeFromAudioSampleBuffer(pcm,0,25);
+        };
+        const bool written=made&&make("38_v080_rr01_close1.wav",1,1)&&make("38_v080_rr01_ohl.wav",2,2);
+        check(written,"multimic async fixture written");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        juce::Array<juce::File> files;files.add(dir.getChildFile("38_v080_rr01_close1.wav"));
+        files.add(dir.getChildFile("38_v080_rr01_ohl.wav"));
+        auto index=importIndex(files,static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft)),formats);
+        check(index.status==ImportStatus::valid&&index.takes.size()==1,"multimic async indexed source");
+        Routes routes{};routes[0]={1.f,0.f,0.f,0.f};routes[1]={0.f,0.f,0.f,1.f};
+        std::unique_ptr<AsyncStrike> strike;
+        if(index.takes.size()==1)strike=AsyncStrike::open(index.takes[0],routes,formats,7,4,3);
+        check(strike&&strike->generation()==7,"multimic async worker and generation initialized");
+        check(strike&&strike->residentBytes()==(5u+6u*4u)*3u*sizeof(float),"multimic async six-page PCM budget");
+        check(index.takes.size()==1&&!AsyncStrike::open(index.takes[0],routes,formats,8,4,3,1),"multimic async budget rejection");
+        bool miss=false,clock=false,requestOK=false,prefetched=false,ready=false,aligned=false,coalesced=false,
+             bounded=false,releaseOK=false,reused=false,stale=false,readOK=false,tail=false;
+        if(strike){
+            Frame fr{};
+            stale=!strike->request(6,3,0)&&!strike->frame(6,0,0.f,fr)&&!strike->release(6,3);
+            AsyncCursor missCursor;missCursor.start(*strike,48000.);
+            std::array<float,6> ml{},mr{};
+            const int advanced=missCursor.render(*strike,ml.data(),mr.data(),6);
+            miss=advanced==6&&missCursor.underrunFrames==2&&ml[4]==0.f&&mr[4]==0.f&&ml[5]==0.f&&mr[5]==0.f;
+            clock=missCursor.elapsed==6&&std::abs(ml[3]+9.f/128.f)<1.e-6f;
+            AsyncCursor cursor;cursor.start(*strike,96000.);
+            prefetched=cursor.prefetch(*strike,8,10);
+            requestOK=true;for(int base:{3,6,9,12,15,18})requestOK=strike->request(7,base,static_cast<std::uint64_t>(base))&&requestOK;
+            bounded=!strike->request(7,21,0);
+            coalesced=strike->request(7,3,0);
+            auto wait=[&](int base){
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                while(std::chrono::steady_clock::now()<until){
+                    if(strike->pageReady(7,base))return true;
+                    if(strike->errors())return false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                return false;
+            };
+            ready=true;for(int base:{3,6,9,12,15,18})ready=wait(base)&&ready;
+            coalesced=coalesced&&ready&&strike->pageReads()==12;
+            std::array<float,54> l{},r{};
+            int rendered=0;
+            if(ready){
+                rendered=cursor.render(*strike,l.data(),r.data(),42);
+                releaseOK=strike->release(7,3)&&!strike->pageReady(7,3);
+                reused=strike->request(7,21,42)&&wait(21);
+                releaseOK=strike->release(7,6)&&releaseOK;
+                reused=strike->request(7,24,48)&&wait(24)&&reused;
+                rendered+=cursor.render(*strike,l.data()+42,r.data()+42,8);
+            }
+            aligned=rendered==50&&cursor.underrunFrames==0;
+            for(int i=0;i<50;++i){
+                const double expected=(std::min(24.,i*.5)-12.)/128.;
+                aligned=aligned&&std::abs(l[i]-expected)<1.e-6&&std::abs(r[i]+2.*expected)<1.e-6;
+            }
+            tail=cursor.render(*strike,l.data()+50,r.data()+50,4)==0&&cursor.elapsed==50&&l[50]==0.f&&r[50]==0.f;
+            readOK=ready&&reused&&strike->pageReads()==16&&strike->errors()==0;
+        }
+        check(miss,"multimic async missing page silences all stems");
+        check(clock,"multimic async underrun advances shared clock");
+        check(prefetched,"multimic async lookahead requests disk page");
+        check(requestOK&&ready,"multimic async six concurrently cached pages");
+        check(bounded,"multimic async full cache rejects extra request");
+        check(coalesced,"multimic async duplicate request does not decode twice");
+        check(aligned,"multimic async fractional PCM continuity across pages");
+        check(releaseOK&&reused,"multimic async explicit release and safe reuse");
+        check(stale,"multimic async rejects stale generation");
+        check(readOK,"multimic async physical read count and zero errors");
+        check(tail,"multimic async exact end and untouched tail");
+        strike.reset();
+        std::unique_ptr<AsyncStrike> replacement;
+        if(index.takes.size()==1)replacement=AsyncStrike::open(index.takes[0],routes,formats,8,4,3);
+        Frame replacementFrame{};
+        check(replacement&&!replacement->frame(7,0,0.f,replacementFrame)&&replacement->frame(8,0,0.f,replacementFrame),
+            "multimic async replacement rejects retired generation");
+        replacement.reset();
+        check(dir.deleteRecursively(),"multimic async joins worker and releases files");
     }
 
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
