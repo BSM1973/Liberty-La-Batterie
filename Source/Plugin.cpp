@@ -1477,7 +1477,11 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 auto strike=AsyncStrike::open(item,routes,formats,51,attack,page,64ull*1024*1024,true);
                 if(!strike||!engine.add(std::move(strike))){prepared=false;break;}
             }
-            if(!prepared||!engine.start()){exact=false;allPaced=false;continue;}
+            const auto warmStart=std::chrono::steady_clock::now();
+            const bool warmed=prepared&&(!paced||engine.primeInitialPages());
+            const double warmMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-warmStart).count();
+            const auto warmReads=engine.pageReads();
+            if(!warmed||!engine.start()){exact=false;allPaced=false;continue;}
             const auto expectedBytes=64ull*7ull*(1025ull+6ull*513ull)*sizeof(float);
             accounting=accounting&&engine.residentBytes()==expectedBytes;
             std::array<float,512> l{},r{};
@@ -1551,7 +1555,9 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             }
             report+="MULTIMIC PERF mode="+juce::String(paced?"paced":"reference")+
                 " buffer="+juce::String(block)+" peak_voices="+juce::String(static_cast<int>(peakVoices))+
-                " sources=448 callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
+                " sources=448 warmup_ms="+juce::String(warmMs,3)+
+                " warmup_stem_reads="+juce::String(static_cast<juce::int64>(warmReads))+
+                " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
                 " mean_callback_us="+juce::String(callbacks?sumNs/callbacks/1000.:0.,3)+
                 " peak_callback_us="+juce::String(maxNs/1000.,3)+
                 " deadline_misses="+juce::String(static_cast<juce::int64>(late))+
@@ -1576,6 +1582,76 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         report+="MULTIMIC PACED TOTAL underrun_voice_frames="+juce::String(static_cast<juce::int64>(pacedMisses))+
             " deadline_misses="+juce::String(static_cast<juce::int64>(pacedDeadlines))+"\n";
         check(dir.deleteRecursively(),"multimic realtime all readers joined and sources released");
+    }
+
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-opt-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        auto make=[&](const char* name,int channels){
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(dir.getChildFile(name));
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,
+                static_cast<unsigned>(channels),24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();juce::AudioBuffer<float> pcm(channels,41);
+            for(int ch=0;ch<channels;++ch)for(int i=0;i<41;++i)
+                pcm.setSample(ch,i,static_cast<float>((i%11)-5)*(ch==0?1.f:-2.f)/128.f);
+            return writer->writeFromAudioSampleBuffer(pcm,0,41);
+        };
+        const bool written=made&&make("38_v080_rr01_close1.wav",1)&&make("38_v080_rr01_ohl.wav",2);
+        check(written,"multimic optimization WAV fixture");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        juce::Array<juce::File> files;files.add(dir.getChildFile("38_v080_rr01_close1.wav"));files.add(dir.getChildFile("38_v080_rr01_ohl.wav"));
+        const auto index=importIndex(files,static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft)),formats);
+        Routes routes{};routes[0]={.5f,0.f,-.25f,0.f};routes[1]={.25f,-.5f,.75f,.125f};
+        std::unique_ptr<AsyncStrike> strike;
+        if(index.takes.size()==1)strike=AsyncStrike::open(index.takes[0],routes,formats,71,8,8,64ull*1024*1024,true);
+        bool primedOK=false,equal=false,missingOK=false,edge=false;
+        if(strike){
+            const auto base=strike->firstStreamPage();
+            primedOK=base==8&&strike->request(71,base,0)&&strike->serviceShared()&&strike->pageReady(71,base);
+            std::array<float,45> l{},r{},sl{},sr{};
+            l.fill(.125f);r.fill(-.125f);sl=l;sr=r;
+            std::uint64_t misses=0;
+            const int n=strike->renderUnit(71,0,l.data(),r.data(),41,.75f,misses);
+            std::uint64_t refMiss=0;
+            for(int i=0;i<41;++i){Frame fr{};
+                if(strike->frame(71,i,0.f,fr)){sl[i]+=fr.left*.75f;sr[i]+=fr.right*.75f;}else ++refMiss;
+            }
+            equal=n==41&&l==sl&&r==sr;
+            missingOK=misses==refMiss&&misses==25;
+            edge=strike->renderUnit(70,0,l.data(),r.data(),41,.75f,misses)==0&&l[41]==.125f&&r[41]==-.125f;
+        }
+        check(primedOK,"multimic optimization first streamed page prepared");
+        check(equal,"multimic optimization contiguous route exact scalar parity");
+        check(missingOK,"multimic optimization missing spans counted without changing clock");
+        check(edge,"multimic optimization stale generation and untouched tail");
+        strike.reset();
+        bool warm=false,held=false,bank=false;
+        if(index.takes.size()==1){
+            PolyStream engine;
+            auto a=AsyncStrike::open(index.takes[0],routes,formats,72,8,8,64ull*1024*1024,true);
+            auto b=AsyncStrike::open(index.takes[0],routes,formats,73,8,8,64ull*1024*1024,true);
+            if(a&&b&&engine.add(std::move(a))&&engine.add(std::move(b))){
+                warm=engine.primeInitialPages()&&engine.pageReads()==4&&engine.start();
+                if(warm){
+                    std::array<float,32> l{},r{};
+                    engine.prefetch(32,0);
+                    held=engine.pageReady(0,8)&&engine.pageReady(1,8);
+                    bank=engine.switchBank(73)&&engine.trigger(1,48000.,127);
+                    engine.process(l.data(),r.data(),8,0);
+                    bank=bank&&engine.underruns()==0&&engine.pageReady(1,8);
+                    engine.stop();
+                }
+            }
+        }
+        check(warm,"multimic optimization warmup shared existing pages");
+        check(held,"multimic optimization retains untriggered bank initial page");
+        check(bank,"multimic optimization preloaded bank switches without attack misses");
+        check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new

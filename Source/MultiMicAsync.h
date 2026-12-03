@@ -111,6 +111,49 @@ public:
     }
     bool serviceShared() noexcept{return externalWorker&&serviceOneInternal();}
     int pageSpan() const noexcept{return pageSize;}
+    std::int64_t firstStreamPage() const noexcept {
+        return length()>attackCount?requiredPage(attackCount-1):-1;
+    }
+    // Same-rate contiguous path: select a page once per span, retain the
+    // scalar matrix accumulation order, never read ahead of published PCM.
+    // Called by the single audio owner; reclaim cannot run concurrently.
+    int renderUnit(std::uint64_t generation,std::int64_t start,float* left,float* right,
+                   int count,float gain,std::uint64_t& missing) const noexcept {
+        if(generation!=epoch||start<0||start>=length()||!left||!right||left==right||count<=0)return 0;
+        const int total=static_cast<int>(std::min<std::int64_t>(count,length()-start));
+        int done=0;
+        while(done<total){
+            const auto a=start+done,base=requiredPage(a);
+            const Page* page=nullptr;
+            int span=total-done;
+            if(base>=0){
+                span=static_cast<int>(std::min<std::int64_t>(span,base+pageSize-a));
+                for(const auto& p:pages)
+                    if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
+                if(!page){missing+=static_cast<std::uint64_t>(span);done+=span;continue;}
+            }else if(length()>attackCount){
+                span=static_cast<int>(std::min<std::int64_t>(span,attackCount-1-a));
+            }
+            const auto offset=static_cast<int>(a-(page?base:0));
+            std::array<const float*,capacity> l{},r{};
+            for(std::size_t m=0;m<take.count;++m){
+                const auto& pcm=page?page->pcm[m]:attack[m];
+                l[m]=pcm.getReadPointer(0,offset);
+                if(take.stems[m].channels==2)r[m]=pcm.getReadPointer(1,offset);
+            }
+            for(int n=0;n<span;++n){
+                float ml=0.f,mr=0.f;
+                for(std::size_t m=0;m<take.count;++m){
+                    const float x=l[m][n],y=r[m]?r[m][n]:0.f;
+                    const auto& matrix=routes[m];
+                    ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+                }
+                left[done+n]+=ml*gain;right[done+n]+=mr*gain;
+            }
+            done+=span;
+        }
+        return total;
+    }
     // Called only by the audio owner. In-flight pages remain owned by the worker.
     template<typename Keep> void reclaim(Keep keep) noexcept {
         for(auto& p:pages){

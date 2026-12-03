@@ -12,6 +12,7 @@ private:
     struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f; };
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
+    std::array<bool,maxStrikes> primed{},triggered{};
     std::size_t count=0;
     std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
     std::uint64_t budget=256ull*1024*1024;
@@ -25,7 +26,7 @@ private:
                 std::uint64_t candidate=0;
                 if(strikes[i]->nextDeadline(candidate)&&(!best||candidate<due)){best=strikes[i].get();due=candidate;}
             }
-            if(!best||!best->serviceShared())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if(!best||!best->serviceShared())std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
     }
     static bool range(const Voice& v,int frames,std::int64_t& first,std::int64_t& last) noexcept {
@@ -56,6 +57,21 @@ public:
            strike->residentBytes()>budget-bytes)return false;
         bytes+=strike->residentBytes();strikes[count++]=std::move(strike);return true;
     }
+    // Optional bounded, synchronous warmup on the preparation thread,
+    // before starting the shared worker. Existing PCM slots are reused.
+    bool primeInitialPages() noexcept {
+        if(running||!count)return false;
+        for(std::size_t i=0;i<count;++i){
+            auto& s=*strikes[i];const auto base=s.firstStreamPage();
+            if(base<0)continue;
+            if(!s.request(s.generation(),base,0))return false;
+            while(!s.pageReady(s.generation(),base)){
+                if(s.errors()||!s.serviceShared())return false;
+            }
+            primed[i]=true;
+        }
+        return true;
+    }
     bool start(){
         if(running||!count)return false;
         stopWorker.store(false,std::memory_order_release);
@@ -80,7 +96,7 @@ public:
            strikes[index]->generation()!=activeEpoch)return false;
         for(auto& v:voices)if(!v.strike){
             if(!v.cursor.start(*strikes[index],rate))return false;
-            v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;return true;
+            v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;triggered[index]=true;return true;
         }
         ++dropped;return false; // no implicit stealing
     }
@@ -106,21 +122,38 @@ public:
     void prefetch(int frames,int lookahead) noexcept {
         if(!running||frames<1||frames>512||lookahead<0||lookahead>4096)return;
         const int horizon=frames+lookahead;
+
+        struct Window {std::int64_t first=0,last=-1;bool valid=false;};
+        std::array<Window,maxVoices> current{},future{};
+        for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
+            current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
+            future[v].valid=range(voices[v],horizon,future[v].first,future[v].last);
+        }
         for(std::size_t i=0;i<count;++i){
             auto* s=strikes[i].get();
             s->reclaim([&](std::int64_t base){
-                for(const auto& v:voices)if(v.strike==s){
-                    std::int64_t first=0,last=0;
-                    if(range(v,horizon,first,last)&&base>=first&&base<=last)return true;
+                const bool initial=primed[i]&&base==s->firstStreamPage();
+                if(initial&&!triggered[i])return true;
+                for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike==s){
+                    if(future[v].valid&&base>=future[v].first&&base<=future[v].last)return true;
+                    if(initial&&static_cast<double>(voices[v].cursor.elapsed)*voices[v].cursor.step<
+                        static_cast<double>(base+s->pageSpan()))return true;
                 }
                 return false;
             });
         }
-        for(int pass=0;pass<2;++pass)for(auto& v:voices)if(v.strike){
-            std::int64_t first=0,last=0;
-            if(!range(v,pass?horizon:frames,first,last))continue;
-            for(int n=0;n<AsyncStrike::pageSlots&&first<=last;++n,first+=v.strike->pageSpan())
-                if(!v.strike->request(v.cursor.generation,first,clock+(pass?static_cast<std::uint64_t>(frames):0)))++requestRejects;
+        for(int pass=0;pass<2;++pass)for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
+            auto& voice=voices[v];const auto& w=pass?future[v]:current[v];
+            if(!w.valid)continue;
+            auto first=w.first;
+            // Do not request the current range twice; order pages by estimated
+            // first-use deadline, with immediate requests ahead of lookahead.
+            if(pass&&current[v].valid)first=std::max(first,current[v].last+voice.strike->pageSpan());
+            for(int n=0;n<AsyncStrike::pageSlots&&first<=w.last;++n,first+=voice.strike->pageSpan()){
+                const double position=static_cast<double>(voice.cursor.elapsed)*voice.cursor.step;
+                const auto delay=static_cast<std::uint64_t>(std::max(0.,(static_cast<double>(first)-position)/voice.cursor.step));
+                if(!voice.strike->request(voice.cursor.generation,first,clock+(pass?delay:0)))++requestRejects;
+            }
         }
     }
     // Output is additive, no temporary buffers, no heap/locks/I/O.
@@ -128,6 +161,13 @@ public:
         if(!running||!l||!r||l==r||frames<1||frames>512)return 0;
         for(auto& v:voices)if(v.strike){
             auto& c=v.cursor;auto& s=*v.strike;
+            if(c.step==1.){
+                std::uint64_t missing=0;
+                const int n=s.renderUnit(c.generation,static_cast<std::int64_t>(c.elapsed),l,r,frames,v.gain,missing);
+                c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
+                if(c.elapsed>=static_cast<std::uint64_t>(s.length()))v={};
+                continue;
+            }
             for(int n=0;n<frames;++n){
                 const auto pos=static_cast<double>(c.elapsed)*c.step;
                 if(pos>=static_cast<double>(s.length())){v={};break;}
