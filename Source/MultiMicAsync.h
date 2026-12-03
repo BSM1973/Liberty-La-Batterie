@@ -131,7 +131,8 @@ public:
     // scalar matrix accumulation order, never read ahead of published PCM.
     // Called by the single audio owner; reclaim cannot run concurrently.
     int renderUnit(std::uint64_t generation,std::int64_t start,float* left,float* right,
-                   int count,float gain,std::uint64_t& missing) const noexcept {
+                   int count,float gain,std::uint64_t& missing,float rightGain=-1.f) const noexcept {
+        if(rightGain<0.f)rightGain=gain;
         if(generation!=epoch||start<0||start>=length()||!left||!right||left==right||count<=0)return 0;
         const int total=static_cast<int>(std::min<std::int64_t>(count,length()-start));
         int done=0;
@@ -161,7 +162,7 @@ public:
                     const auto& matrix=routes[m];
                     ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
                 }
-                left[done+n]+=ml*gain;right[done+n]+=mr*gain;
+                left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;
             }
             done+=span;
         }
@@ -170,7 +171,8 @@ public:
     // Fractional-rate block path. Resolve the page and channel pointers once
     // per run of source positions in that page; keep exact elapsed*step clock.
     int renderFractional(std::uint64_t generation,std::uint64_t elapsed,double step,
-                         float* left,float* right,int count,float gain,std::uint64_t& missing) const noexcept {
+                         float* left,float* right,int count,float gain,std::uint64_t& missing,float rightGain=-1.f) const noexcept {
+        if(rightGain<0.f)rightGain=gain;
         if(generation!=epoch||!std::isfinite(step)||step<=0.||!left||!right||left==right||count<=0)return 0;
         int done=0;
         while(done<count){
@@ -205,7 +207,7 @@ public:
                         const auto& route=routes[m];
                         ml+=xl*route.ll+xr*route.lr;mr+=xl*route.rl+xr*route.rr;
                     }
-                    left[done]+=ml*gain;right[done]+=mr*gain;
+                    left[done]+=ml*gain;right[done]+=mr*rightGain;
                 }else ++missing;
                 ++done;
             }while(done<count);

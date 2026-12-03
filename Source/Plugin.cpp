@@ -455,6 +455,23 @@ public:
         juce::ScopedNoDenormals guard; b.clear();
 #if defined(LB_VISUAL_AUDIT)
         if(auditMultimic){
+            lb::multimic::ExperimentalPlayer::NoteGains controls{};
+            std::array<bool,128> assigned{};
+            bool anySolo=false;
+            for(int i=0;i<slots;++i)anySolo|=solo[i]->load(std::memory_order_relaxed)>0.5f;
+            if(anySolo)for(auto& c:controls)c={0.f,0.f};
+            for(int i=0;i<slots;++i){
+                const int note=midiNote(i);
+                if(note<0||note>127||assigned[static_cast<std::size_t>(note)])continue;
+                assigned[static_cast<std::size_t>(note)]=true;
+                const bool audible=mute[i]->load(std::memory_order_relaxed)<0.5f&&
+                    (!anySolo||solo[i]->load(std::memory_order_relaxed)>0.5f);
+                const float level=audible?juce::Decibels::decibelsToGain(gain[i]->load(std::memory_order_relaxed)):0.f;
+                const float p=juce::jlimit(-1.f,1.f,pan[i]->load(std::memory_order_relaxed));
+                controls[static_cast<std::size_t>(note)]={level*std::sqrt(1.f-juce::jmax(0.f,p)),
+                    level*std::sqrt(1.f+juce::jmin(0.f,p))};
+            }
+            auditMultimic->setNoteGains(controls);
             if(!auditMultimic->process(b,midi))b.clear();
             b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();return;
         }
@@ -2121,6 +2138,85 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(rrOK,"multimic integration sparse RR triggers and unmapped MIDI handling");
         check(splitOK,"multimic integration host 1024 block with MIDI at 700");
         check(restoreOK,"multimic integration detach and sample rate change restore legacy path");
+
+        // Distinct recorded-to-file synthetic waveforms: verify actual selected
+        // PCM, not simply the number of accepted MIDI notes.
+        bool distinctRR=false,velocityPCM=false,levelPCM=false,panPCM=false,muteTail=false,soloPCM=false,restoreParams=false;
+        {
+            const auto controlDir=dir.getChildFile("distinct-control");
+            bool ready=controlDir.createDirectory().wasOk();
+            juce::Array<juce::File> controlFiles;
+            auto write=[&](int note,int velocity,int rr,const char* role,float value){
+                const auto file=controlDir.getChildFile(juce::String(note)+"_v"+juce::String(velocity).paddedLeft('0',3)+
+                    "_rr"+juce::String(rr).paddedLeft('0',2)+"_"+juce::String(role)+".wav");
+                juce::WavAudioFormat format;
+                auto stream=std::make_unique<juce::FileOutputStream>(file);
+                if(!stream->openedOk())return false;
+                std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,1u,24,juce::StringPairArray{},0));
+                if(!writer)return false;
+                stream.release();juce::AudioBuffer<float> pcm(1,80);
+                for(int n=0;n<80;++n)pcm.setSample(0,n,value);
+                const bool ok=writer->writeFromAudioSampleBuffer(pcm,0,80);
+                if(ok)controlFiles.add(file);return ok;
+            };
+            for(const auto& item:std::array<std::array<int,3>,4>{{{{38,80,1}},{{38,80,7}},{{38,20,1}},{{36,80,1}}}}){
+                const float l=item[0]==36?.375f:item[1]==20?.0625f:item[2]==7?.25f:.125f;
+                const float r=item[0]==36?.25f:item[1]==20?.125f:item[2]==7?.125f:.25f;
+                ready=write(item[0],item[1],item[2],"close1",l)&&write(item[0],item[1],item[2],"ohl",r)&&ready;
+            }
+            const auto controlIndex=importIndex(controlFiles,static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft)),formats);
+            Routes controlRoutes{};controlRoutes[0]={1.f,0.f,0.f,0.f};controlRoutes[1]={0.f,0.f,1.f,0.f};
+            Processor p(root.getChildFile("empty-control-processor"));p.prepareToPlay(48000.,128);
+            ready=ready&&controlIndex.status==ImportStatus::valid&&controlIndex.takes.size()==4&&
+                p.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true);
+            if(ready){
+                juce::AudioBuffer<float> audio(2,128);juce::MidiBuffer midi;midi.ensureSize(256);
+                auto set=[&](const char* key,int slot,float value){
+                    auto* parameter=p.state.getParameter(id(key,slot));
+                    parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+                };
+                auto hit=[&](int note,int velocity){midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,note,static_cast<juce::uint8>(velocity)),0);p.processBlock(audio,midi);};
+                auto equals=[&](float l,float r){return std::abs(audio.getSample(0,0)-l)<2.e-6f&&std::abs(audio.getSample(1,0)-r)<2.e-6f;};
+                hit(38,127);distinctRR=equals(.125f,.25f);
+                hit(38,127);distinctRR=distinctRR&&equals(.25f,.125f);
+                hit(38,127);distinctRR=distinctRR&&equals(.125f,.25f);
+                hit(38,40);velocityPCM=equals(.0625f*40.f/127.f,.125f*40.f/127.f);
+                set("gain",0,-6.f);hit(36,127);
+                const float gain6=juce::Decibels::decibelsToGain(-6.f);
+                levelPCM=equals(.375f*gain6,.25f*gain6);
+                set("pan",0,1.f);hit(36,127);panPCM=equals(0.f,.25f*gain6);
+                set("pan",0,-1.f);hit(36,127);panPCM=panPCM&&equals(.375f*gain6,0.f);
+                set("gain",0,0.f);set("pan",0,0.f);
+                set("solo",1,1.f);hit(36,127);soloPCM=equals(0.f,0.f);
+                hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
+                set("mute",1,1.f);hit(38,40);soloPCM=soloPCM&&equals(0.f,0.f);
+                set("solo",1,0.f);set("mute",1,0.f);
+                audio.setSize(2,32);hit(36,127);
+                muteTail=equals(.375f,.25f)&&p.auditMultimic->activeVoices()==1;
+                set("mute",0,1.f);midi.clear();p.processBlock(audio,midi);
+                muteTail=muteTail&&equals(0.f,0.f)&&p.auditMultimic->activeVoices()==1;
+                set("mute",0,0.f);p.processBlock(audio,midi);
+                muteTail=muteTail&&equals(.375f,.25f)&&p.auditMultimic->activeVoices()==0;
+                // Existing serialized pad parameters remain separate from the
+                // experimental bank. Restore parameter values, then explicitly
+                // prepare the same external bank again.
+                set("gain",0,-6.f);set("pan",0,1.f);
+                juce::MemoryBlock saved;p.getStateInformation(saved);
+                Processor restored(root.getChildFile("empty-control-restored"));
+                restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+                restored.prepareToPlay(48000.,128);
+                restoreParams=!restored.auditMultimic&&restored.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true);
+                audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,36,static_cast<juce::uint8>(127)),0);
+                restored.processBlock(audio,midi);restoreParams=restoreParams&&equals(0.f,.25f*gain6);
+            }
+        }
+        check(distinctRR,"multimic control distinct WAV sparse round robin PCM cycle");
+        check(velocityPCM,"multimic control independent velocity layer PCM");
+        check(levelPCM,"multimic control processor pad volume coefficient");
+        check(panPCM,"multimic control processor stereo pan extremes");
+        check(muteTail,"multimic control mute active tail keeps sample clock");
+        check(soloPCM,"multimic control solo isolation and mute precedence");
+        check(restoreParams,"multimic control existing pad parameters restored with explicit bank preparation");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

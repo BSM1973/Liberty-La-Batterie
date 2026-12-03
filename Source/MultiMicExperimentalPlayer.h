@@ -17,6 +17,8 @@ class ExperimentalPlayer final {
     double rate=0.;
     CacheProfile profile{};
     std::uint64_t accepted=0,unmapped=0,rejected=0;
+    std::array<int,128> strikeNotes{};
+    std::size_t strikeCount=0;
     explicit ExperimentalPlayer(std::uint64_t budget):engine(budget){}
     bool addMapping(const Take& take,std::size_t index) noexcept {
         Layer* l=nullptr;
@@ -71,10 +73,19 @@ public:
                 if(takes[i].take.stems[0].role==Role::legacyStereo||!p->addMapping(takes[i].take,i))return {};
                 auto s=AsyncStrike::open(takes[i],routes,formats,1,attack,page,budget,true,plan.slots);
                 if(!s||!p->engine.add(std::move(s)))return {};
+                p->strikeNotes[p->strikeCount++]=takes[i].take.note;
             }
             if(p->engine.residentBytes()!=plan.pcmBytes||!p->engine.primeInitialPages(plan.warmPages)||!p->engine.start())return {};
             return p;
         }catch(...){return {};}
+    }
+    struct NoteGain {float left=1.f,right=1.f;};
+    using NoteGains=std::array<NoteGain,128>;
+    void setNoteGains(const NoteGains& controls) noexcept {
+        for(std::size_t i=0;i<strikeCount;++i){
+            const auto& g=controls[static_cast<std::size_t>(strikeNotes[i])];
+            engine.setStrikeGain(i,g.left,g.right);
+        }
     }
     // One callback owner. Additive output, no allocations or disk reads here.
     // Note-on at an exact offset. Note-off/CC ignored for one-shot drums.

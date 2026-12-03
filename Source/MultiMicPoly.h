@@ -41,6 +41,8 @@ private:
     struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f;std::size_t index=0; };
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
+    struct StereoGain {float left=1.f,right=1.f;};
+    std::array<StereoGain,maxStrikes> outputGains{};
     std::array<int,maxStrikes> primed{};
     std::array<bool,maxStrikes> triggered{};
     // 0 live, 1 retired by audio owner, 2 reclaimed by disk worker.
@@ -99,7 +101,7 @@ public:
     bool add(std::unique_ptr<AsyncStrike> strike) noexcept {
         if(running||!strike||!strike->usesSharedWorker()||count>=maxStrikes||
            strike->residentBytes()>budget-bytes)return false;
-        bytes+=strike->residentBytes();retirement[count].store(0,std::memory_order_relaxed);strikes[count++]=std::move(strike);return true;
+        bytes+=strike->residentBytes();outputGains[count]={};retirement[count].store(0,std::memory_order_relaxed);strikes[count++]=std::move(strike);return true;
     }
     // Optional bounded, synchronous warmup on the preparation thread,
     // before starting the shared worker. Existing PCM slots are reused.
@@ -139,7 +141,7 @@ public:
         std::size_t out=0;
         for(std::size_t i=0;i<count;++i)if(strikes[i]){
             if(out!=i)strikes[out]=std::move(strikes[i]);
-            primed[out]=primed[i];triggered[out]=triggered[i];
+            primed[out]=primed[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];
             retirement[out].store(0,std::memory_order_relaxed);++out;
         }
         for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;retirement[i].store(0,std::memory_order_relaxed);}
@@ -155,7 +157,7 @@ public:
                 bytes-=strikes[i]->residentBytes();strikes[i].reset();removed=true;
             }else{
                 if(out!=i)strikes[out]=std::move(strikes[i]);
-                primed[out]=primed[i];triggered[out]=triggered[i];++out;
+                primed[out]=primed[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];++out;
             }
         }
         for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;}
@@ -193,6 +195,11 @@ public:
             v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;v.index=index;triggered[index]=true;return true;
         }
         ++dropped;return false; // no implicit stealing
+    }
+    // Single audio-owner block snapshot, not a per-microphone mixer.
+    bool setStrikeGain(std::size_t index,float left,float right) noexcept {
+        if(index>=count||!live(index)||!std::isfinite(left)||!std::isfinite(right)||left<0.f||right<0.f)return false;
+        outputGains[index]={left,right};return true;
     }
     std::size_t active() const noexcept {
         std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
@@ -288,15 +295,17 @@ public:
         if(!running||!l||!r||l==r||frames<1||frames>512)return 0;
         for(auto& v:voices)if(v.strike){
             auto& c=v.cursor;auto& s=*v.strike;
+            const auto coefficients=outputGains[v.index];
+            const float leftGain=v.gain*coefficients.left,rightGain=v.gain*coefficients.right;
             if(c.step==1.){
                 std::uint64_t missing=0;
-                const int n=s.renderUnit(c.generation,static_cast<std::int64_t>(c.elapsed),l,r,frames,v.gain,missing);
+                const int n=s.renderUnit(c.generation,static_cast<std::int64_t>(c.elapsed),l,r,frames,leftGain,missing,rightGain);
                 c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
                 if(c.elapsed>=static_cast<std::uint64_t>(s.length()))v={};
                 continue;
             }
             std::uint64_t missing=0;
-            const int n=s.renderFractional(c.generation,c.elapsed,c.step,l,r,frames,v.gain,missing);
+            const int n=s.renderFractional(c.generation,c.elapsed,c.step,l,r,frames,leftGain,missing,rightGain);
             c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
             if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
