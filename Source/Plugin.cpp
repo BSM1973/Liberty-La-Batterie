@@ -1969,6 +1969,35 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(queuedCancellation,"multimic final stability obsolete queued page cancelled before disk claim");
         check(priorityEviction,"multimic final stability urgent page displaces speculative request without losing protected pages");
         check(repeatedRetirement&&retiredCount==48,"multimic final stability 48 asynchronous retirements with exact PCM accounting");
+
+        // The default six-slot contract remains intact; expanded caches are
+        // explicitly prepared and accounted before the audio owner starts.
+        bool expandedBudget=false,expandedCapacity=false,expandedPCM=false;
+        if(index.takes.size()==1){
+            auto s=AsyncStrike::open(index.takes[0],routes,formats,301,4,3,64ull*1024*1024,true,12);
+            const auto bytes=(5ull+12ull*4ull)*3ull*sizeof(float);
+            expandedBudget=s&&s->cacheSlots()==12&&s->residentBytes()==bytes&&
+                !AsyncStrike::open(index.takes[0],routes,formats,301,4,3,bytes-1,true,12)&&
+                !AsyncStrike::open(index.takes[0],routes,formats,301,4,3,64ull*1024*1024,true,13);
+            if(s){
+                expandedCapacity=true;
+                for(int base=3;base<=36;base+=3)expandedCapacity=s->request(301,base,static_cast<std::uint64_t>(base))&&expandedCapacity;
+                expandedCapacity=expandedCapacity&&!s->request(301,39,0);
+                for(int n=0;n<12;++n)expandedCapacity=s->serviceShared()&&expandedCapacity;
+                expandedCapacity=expandedCapacity&&!s->serviceShared()&&s->pageReads()==24;
+                expandedPCM=true;
+                for(int base=3;base<=36;base+=3){
+                    Frame x{};
+                    expandedPCM=expandedPCM&&s->pageReady(301,base)&&s->frame(301,std::max(base,4),.25f,x)&&std::isfinite(x.left)&&std::isfinite(x.right);
+                }
+                std::uint64_t removed=0;
+                expandedPCM=expandedPCM&&s->evictSpeculative([](std::int64_t base){return base!=3;},removed)&&
+                    s->request(301,39,0)&&s->serviceShared()&&s->pageReady(301,39)&&s->pageReady(301,6);
+            }
+        }
+        check(expandedBudget,"multimic cache expanded slots bounded and PCM budget enforced");
+        check(expandedCapacity,"multimic cache twelve synchronized pages and exact physical read count");
+        check(expandedPCM,"multimic cache expanded slots preserve readable PCM and urgent reuse");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
@@ -2811,10 +2840,12 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out,int sing
     std::cout<<report.toStdString()<<std::flush;
     return out.getChildFile("acoustic-audit.txt").replaceWithText(report)&&ok;
 }
-static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,double rate=48000.){
+static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,double rate=48000.,int slots=6){
     using namespace lb::multimic;
     if((seconds!=60&&seconds!=300&&seconds!=600)||(block!=32&&block!=64&&block!=128&&block!=256&&block!=512))return false;
-    if(!out.createDirectory().wasOk())return false;
+    if((slots!=6&&slots!=12)||!out.createDirectory().wasOk())return false;
+    const int lookahead=slots==12?8192:2048;
+    const int warmPages=slots==12?3:2;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
     constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
@@ -2842,13 +2873,15 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     {
         PolyStream engine;
         if(ok)for(const auto& item:index.takes){
-            auto strike=AsyncStrike::open(item,routes,formats,81,attack,page,64ull*1024*1024,true);
+            auto strike=AsyncStrike::open(item,routes,formats,81,attack,page,64ull*1024*1024,true,slots);
             if(!strike||!engine.add(std::move(strike))){ok=false;break;}
         }
-        ok=ok&&engine.primeInitialPages(2)&&engine.start();
+        ok=ok&&engine.primeInitialPages(warmPages)&&engine.start();
         if(ok){
             const auto warmReads=engine.pageReads();
             const auto memory=engine.residentBytes();
+            const auto expectedMemory=448ull*(2049ull+static_cast<std::uint64_t>(slots)*1025ull)*sizeof(float);
+            ok=ok&&memory==expectedMemory;
             const double step=sourceRate/rate;
             const int duration=static_cast<int>(std::ceil(length/step));
             const int cycle=((duration+3*block+block-1)/block)*block;
@@ -2871,7 +2904,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto t0=std::chrono::steady_clock::now();
-                ok=engine.process(l.data(),r.data(),block,2048)==block&&ok;
+                ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
                 const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
                 sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
                 // Sample one deterministic frame each block. Full PCM equivalence
@@ -2903,7 +2936,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&maxRss>=minRss;
             const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
-                " host_rate="+juce::String(rate,0)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
+                " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
+                " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
                 " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
@@ -2931,10 +2965,11 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
 }
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI init;
-    if((argc==5||argc==6)&&juce::String::fromUTF8(argv[1])=="--multimic-endurance"){
+    if((argc==5||argc==6||argc==7)&&juce::String::fromUTF8(argv[1])=="--multimic-endurance"){
         return auditMultimicEndurance(juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[2])),
             juce::String::fromUTF8(argv[3]).getIntValue(),juce::String::fromUTF8(argv[4]).getIntValue(),
-            argc==6?juce::String::fromUTF8(argv[5]).getDoubleValue():48000.)?0:1;
+            argc>=6?juce::String::fromUTF8(argv[5]).getDoubleValue():48000.,
+            argc==7?juce::String::fromUTF8(argv[6]).getIntValue():6)?0:1;
     }
     if((argc==4||argc==6)&&juce::String::fromUTF8(argv[1])=="--acoustic-only"){
         const auto cwd=juce::File::getCurrentWorkingDirectory();

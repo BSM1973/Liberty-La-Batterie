@@ -3,6 +3,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 namespace lb::multimic {
 // Single audio-thread owner and one disk worker. The owner alone requests
@@ -10,7 +11,7 @@ namespace lb::multimic {
 // No reader, allocation, wait or mutex is used by the audio-side methods.
 class AsyncStrike final {
 public:
-    static constexpr int pageSlots=6;
+    static constexpr int pageSlots=6,maxPageSlots=12;
 private:
     enum State : int { freeSlot, requested, filling, readySlot, failed };
     struct Page {
@@ -23,14 +24,15 @@ private:
     Routes routes{};
     std::array<std::unique_ptr<juce::AudioFormatReader>,capacity> readers;
     std::array<juce::AudioBuffer<float>,capacity> attack;
-    std::array<Page,pageSlots> pages;
+    std::vector<Page> pages; // allocated once, before publication; never resized
+    const int slotCount;
     int attackCount=0,pageSize=0;
     std::uint64_t bytes=0,epoch=0;
     bool externalWorker=false;
     std::atomic<bool> stopWorker{false};
     std::atomic<std::uint64_t> diskReads{0},readErrors{0};
     std::thread worker;
-    AsyncStrike()=default;
+    explicit AsyncStrike(int slots):pages(static_cast<std::size_t>(slots)),slotCount(slots){}
     static bool decode(juce::AudioFormatReader& reader,juce::AudioBuffer<float>& dest,
                        int count,std::int64_t base,int channels) {
         dest.clear();
@@ -41,7 +43,7 @@ private:
     }
     bool serviceOneInternal() noexcept {
         int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
-        for(int i=0;i<pageSlots;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
+        for(int i=0;i<slotCount;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
             const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
             if(best<0||deadline<due){best=i;due=deadline;}
         }
@@ -71,8 +73,8 @@ public:
     // Open and destroy only off the audio thread, with no outstanding audio users.
     static std::unique_ptr<AsyncStrike> open(const IndexedTake& index,const Routes& routing,
             juce::AudioFormatManager& formats,std::uint64_t generation,int attackFrames=65536,
-            int pageFrames=16384,std::uint64_t budget=64ull*1024*1024,bool sharedWorker=false) {
-        if(!generation||validate(index.take)!=Status::valid||!validRoutes(routing)||
+            int pageFrames=16384,std::uint64_t budget=64ull*1024*1024,bool sharedWorker=false,int slots=pageSlots) {
+        if(slots<pageSlots||slots>maxPageSlots||!generation||validate(index.take)!=Status::valid||!validRoutes(routing)||
            attackFrames<1||attackFrames>65536||pageFrames<1||pageFrames>65536)return {};
         const auto length=index.take.stems[0].frames;
         if(length>index.take.stems[0].rate*30.)return {};
@@ -80,10 +82,10 @@ public:
         const int p=length>a?static_cast<int>(std::min<std::int64_t>(length,pageFrames+1)):0;
         std::uint64_t memory=0;
         for(std::size_t i=0;i<index.take.count;++i)
-            memory+=static_cast<std::uint64_t>(a+pageSlots*p)*index.take.stems[i].channels*sizeof(float);
+            memory+=static_cast<std::uint64_t>(a+slots*p)*index.take.stems[i].channels*sizeof(float);
         if(memory>budget)return {};
         try {
-            auto result=std::unique_ptr<AsyncStrike>(new AsyncStrike());
+            auto result=std::unique_ptr<AsyncStrike>(new AsyncStrike(slots));
             result->take=index.take;result->routes=routing;result->epoch=generation;
             result->attackCount=a;result->pageSize=pageFrames;result->bytes=memory;result->externalWorker=sharedWorker;
             for(std::size_t i=0;i<index.take.count;++i){
@@ -111,6 +113,7 @@ public:
     }
     bool serviceShared() noexcept{return externalWorker&&serviceOneInternal();}
     int pageSpan() const noexcept{return pageSize;}
+    int cacheSlots() const noexcept{return slotCount;}
     std::int64_t firstStreamPage() const noexcept {
         return length()>attackCount?requiredPage(attackCount-1):-1;
     }
@@ -244,7 +247,7 @@ public:
     bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
         if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return false;
         int available=-1;
-        for(int i=0;i<pageSlots;++i){
+        for(int i=0;i<slotCount;++i){
             auto& p=pages[i];const int state=p.state.load(std::memory_order_acquire);
             if(state==freeSlot){if(available<0)available=i;continue;}
             if(p.base==base){

@@ -188,7 +188,7 @@ public:
     // current block requests precede lookahead requests. A six-page cache
     // can still saturate with widely scattered playheads.
     void prefetch(int frames,int lookahead) noexcept {
-        if(!running||frames<1||frames>512||lookahead<0||lookahead>4096)return;
+        if(!running||frames<1||frames>512||lookahead<0||lookahead>8192)return;
         const int horizon=frames+lookahead;
 
         struct Window {std::int64_t first=0,last=-1;bool valid=false;};
@@ -199,7 +199,7 @@ public:
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            const int adaptive=lookahead>0?std::min(8192,std::max(horizon,
+            const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
                 frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
             future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
         }
@@ -223,7 +223,7 @@ public:
             if(!w.valid)continue;
             auto first=w.first;
             if(pass&&current[v].valid)first=std::max(first,current[v].last+s.pageSpan());
-            for(int n=0;n<AsyncStrike::pageSlots&&first<=w.last;++n,first+=s.pageSpan()){
+            for(int n=0;n<s.cacheSlots()&&first<=w.last;++n,first+=s.pageSpan()){
                 const double position=static_cast<double>(voice.cursor.elapsed)*voice.cursor.step;
                 const auto delay=static_cast<std::uint64_t>(std::max(0.,(static_cast<double>(first)-position)/voice.cursor.step));
                 const auto due=clock+(pass?delay:0);
@@ -259,7 +259,7 @@ public:
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
     int process(float* l,float* r,int frames,int lookahead=1024) noexcept {
-        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>4096)return 0;
+        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>8192)return 0;
         prefetch(frames,lookahead);
         return render(l,r,frames);
     }
