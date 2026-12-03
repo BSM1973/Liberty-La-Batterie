@@ -1820,6 +1820,22 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(equal,"multimic optimization contiguous route exact scalar parity");
         check(missingOK,"multimic optimization missing spans counted without changing clock");
         check(edge,"multimic optimization stale generation and untouched tail");
+        bool fractionalParity=static_cast<bool>(strike);
+        if(strike)for(double step:{48000./44100.,.5,.25}){
+            std::array<float,192> l{},r{},sl{},sr{};
+            l.fill(.125f);r.fill(-.125f);sl=l;sr=r;
+            std::uint64_t misses=0,referenceMisses=0;
+            const int n=strike->renderFractional(71,0,step,l.data(),r.data(),192,.75f,misses);
+            int expected=0;
+            for(;expected<192&&expected*step<41.;++expected){
+                const double at=expected*step;const auto a=static_cast<std::int64_t>(at);Frame fr{};
+                if(strike->frame(71,a,static_cast<float>(at-a),fr)){
+                    sl[expected]+=fr.left*.75f;sr[expected]+=fr.right*.75f;
+                }else ++referenceMisses;
+            }
+            fractionalParity=fractionalParity&&n==expected&&misses==referenceMisses&&l==sl&&r==sr;
+        }
+        check(fractionalParity,"multimic endurance fractional page span parity and missing-frame accounting");
         strike.reset();
         bool warm=false,held=false,bank=false;
         if(index.takes.size()==1){
@@ -2743,8 +2759,120 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out,int sing
     std::cout<<report.toStdString()<<std::flush;
     return out.getChildFile("acoustic-audit.txt").replaceWithText(report)&&ok;
 }
+static bool auditMultimicEndurance(const juce::File& out,int seconds,int block){
+    using namespace lb::multimic;
+    if((seconds!=60&&seconds!=300&&seconds!=600)||(block!=32&&block!=64&&block!=128&&block!=256&&block!=512))return false;
+    if(!out.createDirectory().wasOk())return false;
+    const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
+    bool ok=dir.createDirectory().wasOk();
+    constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
+    constexpr double rate=48000.;
+    const std::array<const char*,7> roles{{"close1","close2","ohl","ohr","rooml","roomr","aux"}};
+    juce::Array<juce::File> files;
+    for(int v=0;v<voiceTotal&&ok;++v)for(int mic=0;mic<7&&ok;++mic){
+        auto file=dir.getChildFile(juce::String(v)+"_v080_rr01_"+juce::String(roles[mic])+".wav");
+        juce::WavAudioFormat format;
+        auto stream=std::make_unique<juce::FileOutputStream>(file);
+        if(!stream->openedOk()){ok=false;break;}
+        std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),rate,1u,24,juce::StringPairArray{},0));
+        if(!writer){ok=false;break;}
+        stream.release();juce::AudioBuffer<float> pcm(1,length);
+        for(int i=0;i<length;++i)pcm.setSample(0,i,static_cast<float>(((i+v*3+mic*5)%17)-8)/32768.f);
+        ok=writer->writeFromAudioSampleBuffer(pcm,0,length);if(ok)files.add(file);
+    }
+    juce::AudioFormatManager formats;formats.registerBasicFormats();
+    const auto index=importIndex(files,static_cast<RoleMask>(supportedRoles&~roleBit(Role::legacyStereo)),formats);
+    ok=ok&&files.size()==448&&index.status==ImportStatus::valid&&index.takes.size()==64;
+    Routes routes{};
+    for(int mic=0;mic<7;++mic)routes[static_cast<std::size_t>(mic)]=(mic%2==0?Matrix{1.f,0.f,0.f,0.f}:Matrix{0.f,0.f,1.f,0.f});
+    juce::String report;
+    {
+        PolyStream engine;
+        if(ok)for(const auto& item:index.takes){
+            auto strike=AsyncStrike::open(item,routes,formats,81,attack,page,64ull*1024*1024,true);
+            if(!strike||!engine.add(std::move(strike))){ok=false;break;}
+        }
+        ok=ok&&engine.primeInitialPages(2)&&engine.start();
+        if(ok){
+            const auto warmReads=engine.pageReads();
+            const auto memory=engine.residentBytes();
+            const int cycle=((length+3*block+block-1)/block)*block;
+            const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds)*48000u+cycle-1)/cycle;
+            const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
+            const auto began=std::chrono::steady_clock::now();
+            const auto before=lbAuditProcessMetrics();
+            std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
+            double sum=0.,peak=0.,wakePeak=0.;
+            std::size_t peakVoices=0;
+            std::array<float,512> l{},r{};
+            for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
+                const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pos/rate));
+                std::this_thread::sleep_until(due);
+                const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
+                wakePeak=std::max(wakePeak,wake);if(wake>block/rate*1.e6)++wakeLate;
+                const int local=static_cast<int>(pos%cycle);
+                if(local<4*block)for(int v=0;v<16;++v)
+                    ok=engine.trigger(static_cast<std::size_t>(local/block*16+v),rate,127)&&ok;
+                peakVoices=std::max(peakVoices,engine.active());
+                l.fill(0.f);r.fill(0.f);
+                const auto t0=std::chrono::steady_clock::now();
+                ok=engine.process(l.data(),r.data(),block,2048)==block&&ok;
+                const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
+                // Sample one deterministic frame each block. Full PCM equivalence
+                // remains covered by the short native reference matrix.
+                float el=0.f,er=0.f;
+                const int i=local+block/2;
+                for(int v=0;v<64;++v){
+                    const int at=i-(v/16)*block;
+                    if(at<0||at>=length)continue;
+                    for(int mic=0;mic<7;++mic){
+                        const float x=static_cast<float>(((at+v*3+mic*5)%17)-8)/32768.f;
+                        if(mic%2==0)el+=x;else er+=x;
+                    }
+                }
+                if(std::abs(l[block/2]-el)>1.e-6f||std::abs(r[block/2]-er)>1.e-6f)++mismatches;
+                if(local==cycle-block){
+                    ok=ok&&engine.active()==0&&engine.errors()==0&&engine.residentBytes()==memory;
+                    const auto m=lbAuditProcessMetrics();ok=ok&&m.ok&&m.rssBytes>0;
+                    minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
+                }
+            }
+            const auto after=lbAuditProcessMetrics();
+            const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+            ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
+                engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&maxRss>=minRss;
+            const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
+            report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
+                " sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
+                " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
+                " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
+                " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
+                " deadline_misses="+juce::String(static_cast<juce::int64>(late))+
+                " wake_late_blocks="+juce::String(static_cast<juce::int64>(wakeLate))+" wake_peak_us="+juce::String(wakePeak,3)+
+                " underrun_voice_frames="+juce::String(static_cast<juce::int64>(engine.underruns()))+
+                " sampled_pcm_mismatches="+juce::String(static_cast<juce::int64>(mismatches))+
+                " stem_reads="+juce::String(static_cast<juce::int64>(engine.pageReads()))+
+                " read_errors="+juce::String(static_cast<juce::int64>(engine.errors()))+
+                " rejected_page_requests="+juce::String(static_cast<juce::int64>(engine.rejectedPageRequests()))+
+                " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
+                " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
+                " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
+            engine.stop();
+        }
+    }
+    ok=dir.deleteRecursively()&&ok;
+    report+=ok?"MULTIMIC LONG FUNCTIONAL PASS\n":"MULTIMIC LONG FUNCTIONAL FAIL\n";
+    std::cout<<report.toStdString()<<std::flush;
+    return out.getChildFile("multimic-endurance.txt").replaceWithText(report)&&ok;
+}
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI init;
+    if(argc==5&&juce::String::fromUTF8(argv[1])=="--multimic-endurance"){
+        return auditMultimicEndurance(juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[2])),
+            juce::String::fromUTF8(argv[3]).getIntValue(),juce::String::fromUTF8(argv[4]).getIntValue())?0:1;
+    }
     if((argc==4||argc==6)&&juce::String::fromUTF8(argv[1])=="--acoustic-only"){
         const auto cwd=juce::File::getCurrentWorkingDirectory();
         return auditAcoustic(cwd.getChildFile(juce::String::fromUTF8(argv[2])),

@@ -154,6 +154,51 @@ public:
         }
         return total;
     }
+    // Fractional-rate block path. Resolve the page and channel pointers once
+    // per run of source positions in that page; keep exact elapsed*step clock.
+    int renderFractional(std::uint64_t generation,std::uint64_t elapsed,double step,
+                         float* left,float* right,int count,float gain,std::uint64_t& missing) const noexcept {
+        if(generation!=epoch||!std::isfinite(step)||step<=0.||!left||!right||left==right||count<=0)return 0;
+        int done=0;
+        while(done<count){
+            const double pos=static_cast<double>(elapsed+static_cast<std::uint64_t>(done))*step;
+            if(pos>=static_cast<double>(length()))break;
+            const auto a=static_cast<std::int64_t>(pos),base=requiredPage(a);
+            const Page* page=nullptr;
+            if(base>=0)for(const auto& p:pages)
+                if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
+            const bool available=base<0||page;
+            const auto origin=page?base:0;
+            std::array<const float*,capacity> l{},r{};
+            if(available)for(std::size_t m=0;m<take.count;++m){
+                const auto& pcm=page?page->pcm[m]:attack[m];
+                l[m]=pcm.getReadPointer(0);
+                if(take.stems[m].channels==2)r[m]=pcm.getReadPointer(1);
+            }
+            do{
+                const double position=static_cast<double>(elapsed+static_cast<std::uint64_t>(done))*step;
+                if(position>=static_cast<double>(length()))return done;
+                const auto x=static_cast<std::int64_t>(position);
+                if(requiredPage(x)!=base)break;
+                if(available){
+                    const auto y=std::min(x+1,length()-1);
+                    const int i=static_cast<int>(x-origin),j=static_cast<int>(y-origin);
+                    const float fraction=static_cast<float>(position-x);
+                    float ml=0.f,mr=0.f;
+                    for(std::size_t m=0;m<take.count;++m){
+                        const float a=l[m][i],b=r[m]?r[m][i]:0.f;
+                        const float xl=a+(l[m][j]-a)*fraction;
+                        const float xr=r[m]?b+(r[m][j]-b)*fraction:0.f;
+                        const auto& route=routes[m];
+                        ml+=xl*route.ll+xr*route.lr;mr+=xl*route.rl+xr*route.rr;
+                    }
+                    left[done]+=ml*gain;right[done]+=mr*gain;
+                }else ++missing;
+                ++done;
+            }while(done<count);
+        }
+        return done;
+    }
     // Called only by the audio owner. In-flight pages remain owned by the worker.
     template<typename Keep> void reclaim(Keep keep) noexcept {
         for(auto& p:pages){

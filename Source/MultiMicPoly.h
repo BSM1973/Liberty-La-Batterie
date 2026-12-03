@@ -197,7 +197,11 @@ public:
         std::array<Window,maxVoices> current{},future{};
         for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            future[v].valid=range(voices[v],horizon,future[v].first,future[v].last);
+            // Keep at least the requested source-frame lead when upsampling;
+            // lookahead zero remains a strict deterministic current-block test.
+            const int adaptive=lookahead>0?std::min(8192,std::max(horizon,
+                frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
+            future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
         }
         for(std::size_t i=0;i<count;++i){
             if(!live(i))continue;
@@ -242,16 +246,10 @@ public:
                 if(c.elapsed>=static_cast<std::uint64_t>(s.length()))v={};
                 continue;
             }
-            for(int n=0;n<frames;++n){
-                const auto pos=static_cast<double>(c.elapsed)*c.step;
-                if(pos>=static_cast<double>(s.length())){v={};break;}
-                const auto a=static_cast<std::int64_t>(pos);Frame frame{};
-                if(s.frame(c.generation,a,static_cast<float>(pos-a),frame)){
-                    l[n]+=frame.left*v.gain;r[n]+=frame.right*v.gain;
-                }else{++misses;++c.underrunFrames;}
-                ++c.elapsed;
-                if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length())){v={};break;}
-            }
+            std::uint64_t missing=0;
+            const int n=s.renderFractional(c.generation,c.elapsed,c.step,l,r,frames,v.gain,missing);
+            c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
+            if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }

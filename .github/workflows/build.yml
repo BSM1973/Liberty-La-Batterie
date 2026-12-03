@@ -469,3 +469,46 @@ jobs:
           name: ${{ matrix.artifact }}-stream-certification
           path: extended-audit/
           if-no-files-found: warn
+
+  multimic_endurance:
+    name: Multimic endurance ${{ matrix.seconds }} s (${{ matrix.os }})
+    needs: build
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-endurance]')
+    strategy:
+      fail-fast: false
+      matrix:
+        seconds: [60, 300, 600]
+        include:
+          - os: macos-15
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
+            executable: LaBatterieVisualAudit
+          - os: windows-2022
+            artifact: La-Batterie-v0.3.5.14-Windows-x64
+            executable: LaBatterieVisualAudit.exe
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Anchored 448-source streaming endurance
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/${{ matrix.executable }} --multimic-endurance multimic-long ${{ matrix.seconds }} 64 | tee multimic-long.log
+      - name: Preserve endurance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-multimic-endurance-${{ matrix.seconds }}
+          path: |
+            multimic-long/multimic-endurance.txt
+            multimic-long.log
+          if-no-files-found: warn
