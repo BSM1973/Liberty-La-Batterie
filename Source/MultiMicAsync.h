@@ -6,6 +6,27 @@
 #include <vector>
 
 namespace lb::multimic {
+// Fixed-length linear coefficient transition. Sample zero uses the previous
+// value; the target is exact from sample duration onward. Double arithmetic
+// prevents accumulated single-precision drift across host block boundaries.
+struct GainTransition {
+    double left=1.,right=1.,targetLeft=1.,targetRight=1.;
+    int remaining=0;
+    double at(double current,double target,int offset) const noexcept {
+        if(remaining<=0||offset>=remaining)return target;
+        return current+(target-current)*static_cast<double>(offset)/remaining;
+    }
+    void set(float l,float r,int samples) noexcept {
+        if(samples<=0){left=targetLeft=l;right=targetRight=r;remaining=0;return;}
+        if(targetLeft==l&&targetRight==r)return;
+        targetLeft=l;targetRight=r;remaining=samples;
+    }
+    void advance(int frames) noexcept {
+        if(remaining<=0)return;
+        left=at(left,targetLeft,frames);right=at(right,targetRight,frames);
+        remaining=std::max(0,remaining-frames);
+    }
+};
 // Single audio-thread owner and one disk worker. The owner alone requests
 // and releases slots. A ready slot is immutable until explicitly released.
 // No reader, allocation, wait or mutex is used by the audio-side methods.
@@ -131,7 +152,7 @@ public:
     // scalar matrix accumulation order, never read ahead of published PCM.
     // Called by the single audio owner; reclaim cannot run concurrently.
     int renderUnit(std::uint64_t generation,std::int64_t start,float* left,float* right,
-                   int count,float gain,std::uint64_t& missing,float rightGain=-1.f) const noexcept {
+                   int count,float gain,std::uint64_t& missing,float rightGain=-1.f,const GainTransition* ramp=nullptr) const noexcept {
         if(rightGain<0.f)rightGain=gain;
         if(generation!=epoch||start<0||start>=length()||!left||!right||left==right||count<=0)return 0;
         const int total=static_cast<int>(std::min<std::int64_t>(count,length()-start));
@@ -162,7 +183,10 @@ public:
                     const auto& matrix=routes[m];
                     ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
                 }
-                left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;
+                if(ramp){
+                    left[done+n]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done+n)));
+                    right[done+n]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done+n)));
+                }else{left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;}
             }
             done+=span;
         }
@@ -171,7 +195,7 @@ public:
     // Fractional-rate block path. Resolve the page and channel pointers once
     // per run of source positions in that page; keep exact elapsed*step clock.
     int renderFractional(std::uint64_t generation,std::uint64_t elapsed,double step,
-                         float* left,float* right,int count,float gain,std::uint64_t& missing,float rightGain=-1.f) const noexcept {
+                         float* left,float* right,int count,float gain,std::uint64_t& missing,float rightGain=-1.f,const GainTransition* ramp=nullptr) const noexcept {
         if(rightGain<0.f)rightGain=gain;
         if(generation!=epoch||!std::isfinite(step)||step<=0.||!left||!right||left==right||count<=0)return 0;
         int done=0;
@@ -207,7 +231,10 @@ public:
                         const auto& route=routes[m];
                         ml+=xl*route.ll+xr*route.lr;mr+=xl*route.rl+xr*route.rr;
                     }
-                    left[done]+=ml*gain;right[done]+=mr*rightGain;
+                    if(ramp){
+                        left[done]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done)));
+                        right[done]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done)));
+                    }else{left[done]+=ml*gain;right[done]+=mr*rightGain;}
                 }else ++missing;
                 ++done;
             }while(done<count);

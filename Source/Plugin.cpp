@@ -244,6 +244,17 @@ public:
         // Test harness is quiescent during installation/destruction.
         const juce::ScopedLock lock(getCallbackLock());resetVoices();auditMultimic=std::move(prepared);return true;
     }
+    std::unique_ptr<juce::XmlElement> auditSaveMultimicBank() const {
+        return auditMultimic?auditMultimic->saveBank():nullptr;
+    }
+    bool auditRestoreMultimicBank(const juce::XmlElement& xml,juce::AudioFormatManager& formats,juce::String& error){
+        lb::multimic::BankManifest bank;
+        if(!lb::multimic::loadBankManifest(xml,formats,bank,error))return false;
+        if(!auditInstallMultimic(bank.takes,bank.routes,formats,bank.expanded,bank.attack,bank.page,bank.budget)){
+            error="bank preparation failed";return false;
+        }
+        error.clear();return true;
+    }
     void auditRemoveMultimic(){
         const juce::ScopedLock lock(getCallbackLock());auditMultimic.reset();resetVoices();
     }
@@ -2142,6 +2153,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         // Distinct recorded-to-file synthetic waveforms: verify actual selected
         // PCM, not simply the number of accepted MIDI notes.
         bool distinctRR=false,velocityPCM=false,levelPCM=false,panPCM=false,muteTail=false,soloPCM=false,restoreParams=false;
+        bool rampPCM=false,rampRetarget=false,manifestPCM=false,manifestMissing=false,manifestInvalid=false;
         {
             const auto controlDir=dir.getChildFile("distinct-control");
             bool ready=controlDir.createDirectory().wasOk();
@@ -2202,6 +2214,9 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
                 set("mute",1,1.f);hit(38,40);soloPCM=soloPCM&&equals(0.f,0.f);
                 set("solo",1,0.f);set("mute",1,0.f);
+                // Retain original exact hard-mute contract as an explicit
+                // zero-duration test, then qualify the new smoothed mode.
+                p.auditMultimic->setSmoothingFrames(0);
                 audio.setSize(2,32);hit(36,127);
                 muteTail=equals(.375f,.25f)&&p.auditMultimic->activeVoices()==1;
                 set("mute",0,1.f);midi.clear();p.processBlock(audio,midi);
@@ -2220,6 +2235,64 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,36,static_cast<juce::uint8>(127)),0);
                 restored.processBlock(audio,midi);panDiagnostic(restored,"restored_right");
                 restoreParams=restoreParams&&equals(0.f,.25f*gain6)&&audio.getMagnitude(0,0,audio.getNumSamples())==0.f;
+                // Explicit 32-frame test ramp; production candidate is 5 ms.
+                set("gain",0,0.f);set("pan",0,0.f);
+                p.auditMultimic->setSmoothingFrames(32);
+                audio.setSize(2,32);hit(36,127);
+                set("pan",0,1.f);set("gain",0,-6.f);
+                midi.clear();p.processBlock(audio,midi);
+                rampPCM=true;
+                for(int n=0;n<32;++n){
+                    const float t=static_cast<float>(n)/32.f;
+                    rampPCM=rampPCM&&std::abs(audio.getSample(0,n)-.375f*(1.f-t))<2.e-6f&&
+                        std::abs(audio.getSample(1,n)-.25f*(1.f+(gain6-1.f)*t))<2.e-6f;
+                }
+                p.processBlock(audio,midi);
+                rampPCM=rampPCM&&equals(0.f,.25f*gain6)&&p.auditMultimic->activeVoices()==0;
+                // Retarget halfway through a ramp; same timestamp on split
+                // blocks must not reset the interpolation or jump.
+                GainTransition whole,split;whole.set(0.f,.25f,64);split.set(0.f,.25f,64);
+                split.advance(32);
+                rampRetarget=std::abs(whole.at(whole.left,whole.targetLeft,48)-
+                    split.at(split.left,split.targetLeft,16))<1.e-12;
+                split.set(.75f,1.f,32);
+                rampRetarget=rampRetarget&&std::abs(split.left-.5)<1.e-12&&std::abs(split.right-.625)<1.e-12;
+                split.advance(32);rampRetarget=rampRetarget&&split.left==.75&&split.right==1.&&split.remaining==0;
+                // Save reference XML, restore independently, compare distinct
+                // RR PCM and require transactional rollback on missing files.
+                auto xml=p.auditSaveMultimicBank();
+                if(xml){
+                    auto parsed=juce::parseXML(xml->toString());
+                    juce::String error;
+                    Processor fresh(root.getChildFile("empty-manifest-restored"));fresh.prepareToPlay(48000.,128);
+                    manifestPCM=parsed&&fresh.auditRestoreMultimicBank(*parsed,formats,error)&&error.isEmpty();
+                    if(manifestPCM){
+                        audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                        fresh.processBlock(audio,midi);manifestPCM=equals(.125f,.25f);
+                        auto* prior=fresh.auditMultimic.get();
+                        auto bad=juce::parseXML(xml->toString());
+                        auto* take=bad?bad->getChildByName("Take"):nullptr;
+                        auto* stem=take?take->getChildByName("Stem"):nullptr;
+                        if(stem){
+                            stem->setAttribute("path",controlDir.getChildFile("missing.wav").getFullPathName());
+                            manifestMissing=!fresh.auditRestoreMultimicBank(*bad,formats,error)&&
+                                error.contains("missing audio file")&&fresh.auditMultimic.get()==prior;
+                            midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                            fresh.processBlock(audio,midi);manifestMissing=manifestMissing&&equals(.25f,.125f);
+                        }
+                        auto malformed=juce::parseXML(xml->toString());
+                        if(malformed){
+                            malformed->setAttribute("version",99);
+                            manifestInvalid=!fresh.auditRestoreMultimicBank(*malformed,formats,error)&&fresh.auditMultimic.get()==prior;
+                            malformed->setAttribute("version",1);malformed->setAttribute("budget","1");
+                            manifestInvalid=manifestInvalid&&!fresh.auditRestoreMultimicBank(*malformed,formats,error)&&fresh.auditMultimic.get()==prior;
+                            malformed->setAttribute("budget",xml->getStringAttribute("budget"));
+                            auto* t=malformed->getChildByName("Take");auto* st=t?t->getChildByName("Stem"):nullptr;
+                            if(st){st->setAttribute("bytes","1");manifestInvalid=manifestInvalid&&!fresh.auditRestoreMultimicBank(*malformed,formats,error)&&fresh.auditMultimic.get()==prior;}
+                            else manifestInvalid=false;
+                        }
+                    }
+                }
             }
         }
         check(distinctRR,"multimic control distinct WAV sparse round robin PCM cycle");
@@ -2234,6 +2307,11 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(muteTail,"multimic control mute active tail keeps sample clock");
         check(soloPCM,"multimic control solo isolation and mute precedence");
         check(restoreParams,"multimic control existing pad parameters restored with explicit bank preparation");
+        check(rampPCM,"multimic state simultaneous pan gain ramp in actual processBlock");
+        check(rampRetarget,"multimic state split ramp parity and continuous retarget");
+        check(manifestPCM,"multimic state XML bank roundtrip and distinct PCM");
+        check(manifestMissing,"multimic state missing file rollback preserves bank and RR cursor");
+        check(manifestInvalid,"multimic state invalid schema budget and changed file fingerprint rejected");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

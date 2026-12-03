@@ -1,5 +1,5 @@
 #pragma once
-#include "MultiMicPoly.h"
+#include "MultiMicBankManifest.h"
 
 namespace lb::multimic {
 // Off-callback preparation, one audio owner. Not a production feature flag.
@@ -19,6 +19,10 @@ class ExperimentalPlayer final {
     std::uint64_t accepted=0,unmapped=0,rejected=0;
     std::array<int,128> strikeNotes{};
     std::size_t strikeCount=0;
+    int smoothingFrames=0;
+    BankManifest bankReference;
+    std::array<float,128> lastLeft{},lastRight{};
+    std::array<bool,128> knownGain{};
     explicit ExperimentalPlayer(std::uint64_t budget):engine(budget){}
     bool addMapping(const Take& take,std::size_t index) noexcept {
         Layer* l=nullptr;
@@ -67,7 +71,8 @@ public:
         if(!plan.slots)return {};
         try{
             auto p=std::unique_ptr<ExperimentalPlayer>(new ExperimentalPlayer(budget));
-            p->rate=hostRate;p->profile=plan;
+            p->rate=hostRate;p->profile=plan;p->smoothingFrames=static_cast<int>(std::round(hostRate*.005));
+            p->bankReference={takes,routes,attack,page,preferExpanded,budget};
             for(std::size_t i=0;i<takes.size();++i){
                 // Stereo legacy data remains exclusively in its existing player.
                 if(takes[i].take.stems[0].role==Role::legacyStereo||!p->addMapping(takes[i].take,i))return {};
@@ -93,10 +98,19 @@ public:
     }
     struct NoteGain {float left=1.f,right=1.f;};
     using NoteGains=std::array<NoteGain,128>;
+    void setSmoothingFrames(int frames) noexcept {smoothingFrames=juce::jlimit(0,19200,frames);}
+    std::unique_ptr<juce::XmlElement> saveBank() const {return saveBankManifest(bankReference);}
     void setNoteGains(const NoteGains& controls) noexcept {
+        const int ramp=engine.active()>0?smoothingFrames:0;
         for(std::size_t i=0;i<strikeCount;++i){
             const auto& g=controls[static_cast<std::size_t>(strikeNotes[i])];
-            engine.setStrikeGain(i,g.left,g.right);
+            // On silence snap even an unfinished ramp; active voices keep
+            // existing ramps when the target is unchanged.
+            if(ramp==0||!knownGain[i]||lastLeft[i]!=g.left||lastRight[i]!=g.right){
+                if(engine.setStrikeGain(i,g.left,g.right,knownGain[i]?ramp:0)){
+                    knownGain[i]=true;lastLeft[i]=g.left;lastRight[i]=g.right;
+                }
+            }
         }
     }
     // One callback owner. Additive output, no allocations or disk reads here.

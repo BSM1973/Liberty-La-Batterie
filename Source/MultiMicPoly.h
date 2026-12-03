@@ -41,8 +41,7 @@ private:
     struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f;std::size_t index=0; };
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
-    struct StereoGain {float left=1.f,right=1.f;};
-    std::array<StereoGain,maxStrikes> outputGains{};
+    std::array<GainTransition,maxStrikes> outputGains{};
     std::array<int,maxStrikes> primed{};
     std::array<bool,maxStrikes> triggered{};
     // 0 live, 1 retired by audio owner, 2 reclaimed by disk worker.
@@ -197,9 +196,10 @@ public:
         ++dropped;return false; // no implicit stealing
     }
     // Single audio-owner block snapshot, not a per-microphone mixer.
-    bool setStrikeGain(std::size_t index,float left,float right) noexcept {
+    bool setStrikeGain(std::size_t index,float left,float right,int smoothingFrames=0) noexcept {
         if(index>=count||!live(index)||!std::isfinite(left)||!std::isfinite(right)||left<0.f||right<0.f)return false;
-        outputGains[index]={left,right};return true;
+        if(smoothingFrames<0||smoothingFrames>19200)return false;
+        outputGains[index].set(left,right,smoothingFrames);return true;
     }
     std::size_t active() const noexcept {
         std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
@@ -295,20 +295,23 @@ public:
         if(!running||!l||!r||l==r||frames<1||frames>512)return 0;
         for(auto& v:voices)if(v.strike){
             auto& c=v.cursor;auto& s=*v.strike;
-            const auto coefficients=outputGains[v.index];
-            const float leftGain=v.gain*coefficients.left,rightGain=v.gain*coefficients.right;
+            const auto& coefficients=outputGains[v.index];
+            const auto* ramp=coefficients.remaining>0?&coefficients:nullptr;
+            const float leftGain=ramp?v.gain:v.gain*static_cast<float>(coefficients.left);
+            const float rightGain=ramp?v.gain:v.gain*static_cast<float>(coefficients.right);
             if(c.step==1.){
                 std::uint64_t missing=0;
-                const int n=s.renderUnit(c.generation,static_cast<std::int64_t>(c.elapsed),l,r,frames,leftGain,missing,rightGain);
+                const int n=s.renderUnit(c.generation,static_cast<std::int64_t>(c.elapsed),l,r,frames,leftGain,missing,rightGain,ramp);
                 c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
                 if(c.elapsed>=static_cast<std::uint64_t>(s.length()))v={};
                 continue;
             }
             std::uint64_t missing=0;
-            const int n=s.renderFractional(c.generation,c.elapsed,c.step,l,r,frames,leftGain,missing,rightGain);
+            const int n=s.renderFractional(c.generation,c.elapsed,c.step,l,r,frames,leftGain,missing,rightGain,ramp);
             c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
             if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
+        for(std::size_t i=0;i<count;++i)if(outputGains[i].remaining>0)outputGains[i].advance(frames);
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
