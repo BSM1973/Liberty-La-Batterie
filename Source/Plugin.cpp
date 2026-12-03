@@ -5,6 +5,9 @@
 #include "MultiMicStream.h"
 #include "MultiMicAsync.h"
 #include "MultiMicPoly.h"
+#if defined(LB_VISUAL_AUDIT)
+#include "MultiMicExperimentalPlayer.h"
+#endif
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -229,6 +232,22 @@ public:
     }
     bool canEditLayers()const{const juce::ScopedLock lock(getCallbackLock());return !strictVelocity;}
     juce::AudioProcessorValueTreeState state;
+#if defined(LB_VISUAL_AUDIT)
+    // Only the native audit executable can install this alternate path.
+    // No production parameter, state serialization or public UI switch.
+    std::unique_ptr<lb::multimic::ExperimentalPlayer> auditMultimic;
+    bool auditInstallMultimic(const std::vector<lb::multimic::IndexedTake>& takes,
+        const lb::multimic::Routes& routes,juce::AudioFormatManager& formats,
+        bool expanded,int attack=65536,int page=16384,std::uint64_t budget=256ull*1024*1024){
+        auto prepared=lb::multimic::ExperimentalPlayer::prepare(takes,routes,formats,rate,expanded,attack,page,budget);
+        if(!prepared)return false;
+        // Test harness is quiescent during installation/destruction.
+        const juce::ScopedLock lock(getCallbackLock());resetVoices();auditMultimic=std::move(prepared);return true;
+    }
+    void auditRemoveMultimic(){
+        const juce::ScopedLock lock(getCallbackLock());auditMultimic.reset();resetVoices();
+    }
+#endif
     std::array<std::atomic<int>,slots> pending{};
     std::atomic<int> lastHit{-1};
     void audition(int i,int v){if(i>=0&&i<slots)pending[i].store(juce::jlimit(1,127,v));}
@@ -242,12 +261,19 @@ public:
     void prepareToPlay(double sr,int)override{
         const juce::ScopedLock lock(getCallbackLock());
         rate=std::isfinite(sr)&&sr>0?sr:44100;
+#if defined(LB_VISUAL_AUDIT)
+        auditMultimic.reset(); // a new sample rate requires explicit preparation
+#endif
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
         lastHit.store(-1);nextVoice=0;
     }
-    void releaseResources()override{}
+    void releaseResources()override{
+#if defined(LB_VISUAL_AUDIT)
+        auditRemoveMultimic();
+#endif
+    }
     bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
     void start(int i,float vel){
         lastHit.store(i);
@@ -427,6 +453,12 @@ public:
         const auto lockNs=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-lockStart).count();
 #endif
         juce::ScopedNoDenormals guard; b.clear();
+#if defined(LB_VISUAL_AUDIT)
+        if(auditMultimic){
+            if(!auditMultimic->process(b,midi))b.clear();
+            b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();return;
+        }
+#endif
 #if defined(LB_VISUAL_AUDIT)
         const auto midiStart=std::chrono::steady_clock::now();
 #endif
@@ -2025,6 +2057,70 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(plannerOK,"multimic readiness bank PCM planner expanded fallback and insufficient budget");
         check(windowOK,"multimic readiness speculative window respects pinned pages and immediate need");
         check(statusOK,"multimic readiness explicit request status distinguishes full invalid and coalesced");
+
+        // Exercise the real Processor::processBlock in audit-only mode.
+        // Default production callback is still the existing stereo player.
+        bool installOK=false,offsetOK=false,splitOK=false,restoreOK=false,rrOK=false;
+        if(index.takes.size()==1){
+            auto bank=index.takes;
+            // Deliberately unsorted sparse RR and a lower velocity threshold.
+            auto second=bank[0];second.take.roundRobin=7;
+            auto lower=bank[0];lower.take.velocity=20;
+            bank.insert(bank.begin(),second);bank.push_back(lower);
+            Processor p(root.getChildFile("empty-multimic-processor"));
+            p.prepareToPlay(48000.,64);
+            juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;
+            midi.ensureSize(256);midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),7);
+            p.processBlock(audio,midi);
+            const bool defaultSilent=audio.getMagnitude(0,64)==0.f&&!p.auditMultimic;
+            installOK=defaultSilent&&p.auditInstallMultimic(bank,routes,formats,true)&&
+                p.auditMultimic&&p.auditMultimic->residentBytes()>0;
+            if(installOK){
+                // Invalid budget must leave the existing prepared bank intact.
+                auto* before=p.auditMultimic.get();
+                installOK=!p.auditInstallMultimic(bank,routes,formats,true,65536,16384,1)&&p.auditMultimic.get()==before;
+                midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),7);
+                midi.addEvent(juce::MidiMessage::noteOn(1,39,(juce::uint8)127),9);
+                midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)40),19);
+                p.processBlock(audio,midi);
+                offsetOK=p.auditMultimic->acceptedNotes()==2&&p.auditMultimic->unmappedNotes()==1&&midi.isEmpty();
+                std::unique_ptr<AsyncStrike> reference=AsyncStrike::open(index.takes[0],routes,formats,401,65536,16384,64ull*1024*1024,true);
+                if(reference)for(int n=0;n<64;++n){
+                    Frame a{},b{};
+                    if(n>=7)reference->frame(401,n-7,0.f,a);
+                    if(n>=19)reference->frame(401,n-19,0.f,b);
+                    offsetOK=offsetOK&&std::abs(audio.getSample(0,n)-(a.left+b.left*40.f/127.f))<1.e-6f&&
+                        std::abs(audio.getSample(1,n)-(a.right+b.right*40.f/127.f))<1.e-6f;
+                }else offsetOK=false;
+                // Two more high-velocity strikes exercise sparse RR progression.
+                midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);
+                midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);
+                p.processBlock(audio,midi);
+                rrOK=p.auditMultimic->acceptedNotes()==4&&p.auditMultimic->rejectedNotes()==0&&p.auditMultimic->underruns()==0;
+                // A host block larger than the internal quantum, with an event
+                // beyond the first quantum, must keep its exact offset.
+                juce::AudioBuffer<float> large(2,1024);midi.clear();
+                midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),700);
+                p.processBlock(large,midi);
+                splitOK=large.getMagnitude(0,700)==0.f&&p.auditMultimic->acceptedNotes()==5&&
+                    p.auditMultimic->activeVoices()==0&&p.auditMultimic->underruns()==0;
+                if(reference){
+                    Frame a{};reference->frame(401,0,0.f,a);
+                    splitOK=splitOK&&std::abs(large.getSample(0,700)-a.left)<1.e-6f;
+                }else splitOK=false;
+                p.auditRemoveMultimic();midi.clear();
+                midi.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);
+                p.processBlock(audio,midi);
+                restoreOK=!p.auditMultimic&&audio.getMagnitude(0,64)==0.f;
+                const bool reinstalled=p.auditInstallMultimic(bank,routes,formats,false);
+                p.prepareToPlay(96000.,64);restoreOK=restoreOK&&reinstalled&&!p.auditMultimic;
+            }
+        }
+        check(installOK,"multimic integration audit-only explicit preparation and failed install rollback");
+        check(offsetOK,"multimic integration actual processBlock exact MIDI offsets and velocity PCM");
+        check(rrOK,"multimic integration sparse RR triggers and unmapped MIDI handling");
+        check(splitOK,"multimic integration host 1024 block with MIDI at 700");
+        check(restoreOK,"multimic integration detach and sample rate change restore legacy path");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

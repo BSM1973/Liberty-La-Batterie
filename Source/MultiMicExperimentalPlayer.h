@@ -1,0 +1,104 @@
+#pragma once
+#include "MultiMicPoly.h"
+
+namespace lb::multimic {
+// Off-callback preparation, one audio owner. Not a production feature flag.
+// This adapter owns one prepared generation; no concurrent installation.
+class ExperimentalPlayer final {
+    struct Layer {
+        int note=-1,velocity=0;
+        std::array<std::size_t,32> indices{};
+        std::array<int,32> roundRobin{};
+        std::size_t count=0,next=0;
+    };
+    PolyStream engine;
+    std::array<Layer,128> layers{};
+    std::size_t layerCount=0;
+    double rate=0.;
+    CacheProfile profile{};
+    std::uint64_t accepted=0,unmapped=0,rejected=0;
+    explicit ExperimentalPlayer(std::uint64_t budget):engine(budget){}
+    bool addMapping(const Take& take,std::size_t index) noexcept {
+        Layer* l=nullptr;
+        for(std::size_t i=0;i<layerCount;++i)
+            if(layers[i].note==take.note&&layers[i].velocity==take.velocity){l=&layers[i];break;}
+        if(!l){
+            if(layerCount>=layers.size())return false;
+            l=&layers[layerCount++];l->note=take.note;l->velocity=take.velocity;
+        }
+        if(l->count>=l->indices.size())return false;
+        std::size_t at=0;
+        while(at<l->count&&l->roundRobin[at]<take.roundRobin)++at;
+        if(at<l->count&&l->roundRobin[at]==take.roundRobin)return false;
+        for(std::size_t i=l->count;i>at;--i){l->indices[i]=l->indices[i-1];l->roundRobin[i]=l->roundRobin[i-1];}
+        l->indices[at]=index;l->roundRobin[at]=take.roundRobin;++l->count;return true;
+    }
+    void noteOn(int note,int velocity) noexcept {
+        Layer* low=nullptr;Layer* best=nullptr;
+        for(std::size_t i=0;i<layerCount;++i){
+            auto& l=layers[i];if(l.note!=note||!l.count)continue;
+            if(!low||l.velocity<low->velocity)low=&l;
+            if(l.velocity<=velocity&&(!best||l.velocity>best->velocity))best=&l;
+        }
+        if(!best)best=low;
+        if(!best){++unmapped;return;}
+        if(engine.trigger(best->indices[best->next],rate,velocity)){
+            best->next=(best->next+1)%best->count;++accepted;
+        }else ++rejected;
+    }
+    bool renderRange(float* l,float* r,int start,int end) noexcept {
+        for(int at=start;at<end;){
+            const int n=std::min(512,end-at);
+            if(engine.process(l+at,r+at,n,profile.lookahead)!=n)return false;
+            at+=n;
+        }
+        return true;
+    }
+public:
+    ExperimentalPlayer(const ExperimentalPlayer&)=delete;
+    ExperimentalPlayer& operator=(const ExperimentalPlayer&)=delete;
+    static std::unique_ptr<ExperimentalPlayer> prepare(const std::vector<IndexedTake>& takes,
+        const Routes& routes,juce::AudioFormatManager& formats,double hostRate,
+        bool preferExpanded,int attack=65536,int page=16384,std::uint64_t budget=256ull*1024*1024){
+        if(!std::isfinite(hostRate)||hostRate<8000.||hostRate>192000.||!validRoutes(routes))return {};
+        const auto plan=planCache(takes,attack,page,budget,preferExpanded);
+        if(!plan.slots)return {};
+        try{
+            auto p=std::unique_ptr<ExperimentalPlayer>(new ExperimentalPlayer(budget));
+            p->rate=hostRate;p->profile=plan;
+            for(std::size_t i=0;i<takes.size();++i){
+                // Stereo legacy data remains exclusively in its existing player.
+                if(takes[i].take.stems[0].role==Role::legacyStereo||!p->addMapping(takes[i].take,i))return {};
+                auto s=AsyncStrike::open(takes[i],routes,formats,1,attack,page,budget,true,plan.slots);
+                if(!s||!p->engine.add(std::move(s)))return {};
+            }
+            if(p->engine.residentBytes()!=plan.pcmBytes||!p->engine.primeInitialPages(plan.warmPages)||!p->engine.start())return {};
+            return p;
+        }catch(...){return {};}
+    }
+    // One callback owner. Additive output, no allocations or disk reads here.
+    // Note-on at an exact offset. Note-off/CC ignored for one-shot drums.
+    // No implicit stereo fallback: unknown notes produce no new voice.
+    bool process(juce::AudioBuffer<float>& audio,const juce::MidiBuffer& midi) noexcept {
+        if(audio.getNumChannels()!=2)return false;
+        const int frames=audio.getNumSamples();if(frames<=0)return frames==0;
+        auto* l=audio.getWritePointer(0);auto* r=audio.getWritePointer(1);
+        int cursor=0;
+        for(const auto event:midi){
+            if(event.numBytes!=3||!event.data||(event.data[0]&0xf0)!=0x90||
+               event.data[1]>127||event.data[2]<1||event.data[2]>127)continue;
+            if(event.samplePosition<0||event.samplePosition>=frames)continue;
+            const int at=std::max(cursor,event.samplePosition);
+            if(!renderRange(l,r,cursor,at))return false;
+            cursor=at;noteOn(event.data[1],event.data[2]);
+        }
+        return renderRange(l,r,cursor,frames);
+    }
+    std::uint64_t residentBytes() const noexcept{return engine.residentBytes();}
+    std::uint64_t underruns() const noexcept{return engine.underruns();}
+    std::uint64_t acceptedNotes() const noexcept{return accepted;}
+    std::uint64_t unmappedNotes() const noexcept{return unmapped;}
+    std::uint64_t rejectedNotes() const noexcept{return rejected;}
+    std::size_t activeVoices() const noexcept{return engine.active();}
+};
+} // namespace lb::multimic

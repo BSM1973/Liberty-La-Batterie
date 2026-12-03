@@ -252,7 +252,7 @@ public:
             }
             return false;
         };
-        for(std::size_t i=0;i<count;++i)if(live(i)){
+        for(std::size_t i=0;i<count;++i)if(live(i)&&strikes[i]->firstStreamPage()>=0){
             cancelledRequests+=strikes[i]->reclaim([&](std::int64_t base){return protectedPage(i,base,false);});
         }
         for(int pass=0;pass<2;++pass)for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
