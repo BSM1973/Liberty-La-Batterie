@@ -1,0 +1,5 @@
+# v0.3.6.16 — Second pan corrective build
+
+Run 47114298962: both native audits failed the two pan assertions. The new logs confirm the numerical endpoint correction: macOS raw right pan 0.999999940395 becomes exactly 1; first PCM frame L=0, R=0.125296831131; left pan L=0.187945246696, R=0. Restored right pan likewise L=0. Windows endpoints also correct. All other new assertions passed.
+
+The added full-channel silence check incorrectly called AudioBuffer::getMagnitude(startSample,numSamples), which measures all channels and, for the left-pan assertion, also starts at sample 1 with a full-block count. Correct all three assertions to the explicit (channel,startSample,numSamples) overload, retaining exact zero across the intended channel and the previous PCM tolerance of 2e-6. Log both per-channel peaks alongside raw/canonical pan and first-frame PCM. No DSP, production, state, cache, timing gate, or release changes. Keep 154 native controls, full stereo acoustic reference and all 34 endurance jobs. Do not advance to v0.3.6.17 until both platforms pass.

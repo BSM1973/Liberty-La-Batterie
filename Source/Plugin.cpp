@@ -2189,12 +2189,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                     report+="MULTIMIC PAN "+juce::String(tag)+" raw="+juce::String(static_cast<double>(raw),12)+
                         " canonical="+juce::String(static_cast<double>(ExperimentalPlayer::canonicalPan(raw)),12)+
                         " pcm_left="+juce::String(static_cast<double>(audio.getSample(0,0)),12)+
-                        " pcm_right="+juce::String(static_cast<double>(audio.getSample(1,0)),12)+"\n";
+                        " pcm_right="+juce::String(static_cast<double>(audio.getSample(1,0)),12)+
+                        " peak_left="+juce::String(static_cast<double>(audio.getMagnitude(0,0,audio.getNumSamples())),12)+
+                        " peak_right="+juce::String(static_cast<double>(audio.getMagnitude(1,0,audio.getNumSamples())),12)+"\n";
                 };
                 set("pan",0,1.f);hit(36,127);panDiagnostic(p,"right");
-                panPCM=equals(0.f,.25f*gain6)&&audio.getMagnitude(0,audio.getNumSamples())==0.f;
+                panPCM=equals(0.f,.25f*gain6)&&audio.getMagnitude(0,0,audio.getNumSamples())==0.f;
                 set("pan",0,-1.f);hit(36,127);panDiagnostic(p,"left");
-                panPCM=panPCM&&equals(.375f*gain6,0.f)&&audio.getMagnitude(1,audio.getNumSamples())==0.f;
+                panPCM=panPCM&&equals(.375f*gain6,0.f)&&audio.getMagnitude(1,0,audio.getNumSamples())==0.f;
                 set("gain",0,0.f);set("pan",0,0.f);
                 set("solo",1,1.f);hit(36,127);soloPCM=equals(0.f,0.f);
                 hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
@@ -2217,7 +2219,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 restoreParams=!restored.auditMultimic&&restored.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true);
                 audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,36,static_cast<juce::uint8>(127)),0);
                 restored.processBlock(audio,midi);panDiagnostic(restored,"restored_right");
-                restoreParams=restoreParams&&equals(0.f,.25f*gain6)&&audio.getMagnitude(0,audio.getNumSamples())==0.f;
+                restoreParams=restoreParams&&equals(0.f,.25f*gain6)&&audio.getMagnitude(0,0,audio.getNumSamples())==0.f;
             }
         }
         check(distinctRR,"multimic control distinct WAV sparse round robin PCM cycle");
