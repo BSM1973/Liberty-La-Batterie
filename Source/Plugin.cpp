@@ -1700,6 +1700,78 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(stableMetrics,"multimic stability CPU RSS processing and wake timing captured");
         report+="MULTIMIC STABILITY PACED TOTAL underrun_voice_frames="+juce::String(static_cast<juce::int64>(totalMiss))+
             " deadline_misses="+juce::String(static_cast<juce::int64>(totalLate))+"\n";
+
+        // Sustained, no-catch-up control: same 448 files and 64 voices,
+        // repeat for at least 10 seconds. Report actual wake lateness and
+        // rebases; never treat the rebased clock as physical DAW timing.
+        bool enduranceOK=indexed;std::uint64_t enduranceMiss=0,enduranceLate=0;
+        if(indexed){
+            PolyStream engine;
+            for(const auto& item:index.takes){
+                auto strike=AsyncStrike::open(item,routes,formats,62,attack,page,64ull*1024*1024,true);
+                if(!strike||!engine.add(std::move(strike))){enduranceOK=false;break;}
+            }
+            enduranceOK=enduranceOK&&engine.primeInitialPages(2)&&engine.start();
+            if(enduranceOK){
+                constexpr int block=64,cycle=length+3*block,repeats=120;
+                constexpr double rate=48000.;
+                const auto interval=std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(block/rate));
+                auto due=std::chrono::steady_clock::now();
+                const auto began=due;const auto before=lbAuditProcessMetrics();
+                std::uint64_t callbacks=0,rebases=0,wakeLate=0;std::size_t peak=0;
+                double maxUs=0.,sumUs=0.,wakeMax=0.;
+                std::uint64_t minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
+                std::array<float,block> l{},r{};
+                for(int pos=0;pos<cycle*repeats&&enduranceOK;pos+=block){
+                    std::this_thread::sleep_until(due);
+                    const auto woke=std::chrono::steady_clock::now();
+                    const double wake=std::chrono::duration<double,std::micro>(woke-due).count();
+                    wakeMax=std::max(wakeMax,wake);
+                    if(woke-due>interval){++wakeLate;++rebases;due=woke;}
+                    const int local=pos%cycle;
+                    if(local<4*block)for(int v=0;v<16;++v)
+                        enduranceOK=engine.trigger(static_cast<std::size_t>(local/block*16+v),rate,127)&&enduranceOK;
+                    peak=std::max(peak,engine.active());
+                    l.fill(0.f);r.fill(0.f);
+                    const auto t0=std::chrono::steady_clock::now();
+                    enduranceOK=engine.process(l.data(),r.data(),block,2048)==block&&enduranceOK;
+                    const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                    maxUs=std::max(maxUs,us);sumUs+=us;++callbacks;
+                    if(us>block/rate*1.e6)++enduranceLate;
+                    if(local==cycle-block){
+                        enduranceOK=enduranceOK&&engine.active()==0&&engine.errors()==0;
+                        const auto m=lbAuditProcessMetrics();
+                        enduranceOK=enduranceOK&&m.ok&&m.rssBytes>0;
+                        minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
+                    }
+                    due+=interval;
+                }
+                const auto after=lbAuditProcessMetrics();
+                const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+                enduranceMiss=engine.underruns();
+                enduranceOK=enduranceOK&&callbacks==static_cast<std::uint64_t>(cycle/block*repeats)&&peak==64&&
+                    wall>=10.&&before.ok&&after.ok&&after.cpuSeconds>=before.cpuSeconds&&maxRss>=minRss;
+                report+="MULTIMIC ENDURANCE mode=rebased rate=48000 buffer=64 repeats=120 sources=448"+
+                    juce::String(" wall_seconds=")+juce::String(wall,3)+
+                    " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
+                    " mean_callback_us="+juce::String(callbacks?sumUs/callbacks:0.,3)+
+                    " peak_callback_us="+juce::String(maxUs,3)+
+                    " deadline_misses="+juce::String(static_cast<juce::int64>(enduranceLate))+
+                    " underrun_voice_frames="+juce::String(static_cast<juce::int64>(enduranceMiss))+
+                    " wake_late_blocks="+juce::String(static_cast<juce::int64>(wakeLate))+
+                    " rebases="+juce::String(static_cast<juce::int64>(rebases))+
+                    " wake_peak_us="+juce::String(wakeMax,3)+
+                    " stem_reads="+juce::String(static_cast<juce::int64>(engine.pageReads()))+
+                    " read_errors="+juce::String(static_cast<juce::int64>(engine.errors()))+
+                    " rejected_page_requests="+juce::String(static_cast<juce::int64>(engine.rejectedPageRequests()))+
+                    " pcm_bytes="+juce::String(static_cast<juce::int64>(engine.residentBytes()))+
+                    " rss_min="+juce::String(static_cast<juce::int64>(minRss))+
+                    " rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
+                    " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+"\n";
+                engine.stop();
+            }
+        }
+        check(enduranceOK,"multimic certification sustained 120-cycle 448-source paced control completed");
         check(dir.deleteRecursively(),"multimic realtime all readers joined and sources released");
     }
 
@@ -1793,6 +1865,42 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(twoPages,"multimic stability two initial pages retained in both preloaded banks");
         check(blocked,"multimic stability rejects retirement while worker running");
         check(retired,"multimic stability quiescent bank retirement releases PCM and preserves remaining bank");
+
+        bool liveRetired=false,activeProtected=false,oldProtected=false,remainingOK=false,pinned=false;
+        if(index.takes.size()==1){
+            PolyStream engine;
+            auto a=AsyncStrike::open(index.takes[0],routes,formats,76,8,8,64ull*1024*1024,true);
+            auto b=AsyncStrike::open(index.takes[0],routes,formats,77,8,8,64ull*1024*1024,true);
+            if(a&&b&&engine.add(std::move(a))&&engine.add(std::move(b))){
+                const auto bytes=engine.residentBytes();
+                if(engine.primeInitialPages(2)&&engine.start()){
+                    activeProtected=!engine.retireInactiveBank(76);
+                    bool started=engine.trigger(0,48000.,127)&&engine.switchBank(77);
+                    oldProtected=started&&!engine.retireInactiveBank(76);
+                    std::array<float,64> l{},r{};
+                    engine.render(l.data(),r.data(),64);
+                    engine.prefetch(8,0);
+                    pinned=engine.pageReady(0,8)&&engine.pageReady(0,16);
+                    const bool requested=engine.active()==0&&engine.retireInactiveBank(76);
+                    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                    while(requested&&!engine.retirementComplete(0)&&std::chrono::steady_clock::now()<until)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    liveRetired=requested&&engine.retirementComplete(0)&&engine.residentBytes()==bytes/2&&
+                        !engine.switchBank(76)&&!engine.trigger(0,48000.,127);
+                    remainingOK=engine.trigger(1,48000.,127);
+                    l.fill(0.f);r.fill(0.f);engine.process(l.data(),r.data(),8,0);
+                    remainingOK=remainingOK&&engine.active()==1;
+                    engine.stop();
+                    remainingOK=remainingOK&&engine.residentBytes()==bytes/2&&engine.start()&&engine.trigger(0,48000.,127);
+                    engine.stop();
+                }
+            }
+        }
+        check(activeProtected,"multimic certification selected bank protected from retirement");
+        check(oldProtected,"multimic certification retiring bank with live voices rejected");
+        check(pinned,"multimic certification initial pages survive completed trigger");
+        check(liveRetired,"multimic certification worker reclaims inactive bank during playback mode");
+        check(remainingOK,"multimic certification remaining bank and stable indices until stop");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

@@ -14,16 +14,35 @@ private:
     std::array<Voice,maxVoices> voices{};
     std::array<int,maxStrikes> primed{};
     std::array<bool,maxStrikes> triggered{};
+    // 0 live, 1 retired by audio owner, 2 reclaimed by disk worker.
+    std::array<std::atomic<int>,maxStrikes> retirement{};
+    std::atomic<std::uint64_t> reclaimedBytes{0},retiredReads{0},retiredErrors{0};
     std::size_t count=0;
     std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
     bool running=false;
+    bool live(std::size_t i) const noexcept {
+        return retirement[i].load(std::memory_order_acquire)==0;
+    }
+    void reclaimRetired(std::size_t i) noexcept {
+        if(retirement[i].load(std::memory_order_acquire)!=1)return;
+        // Only worker (or stopped owner after join) destroys a retired strike.
+        if(strikes[i]){
+            const auto size=strikes[i]->residentBytes();
+            retiredReads.fetch_add(strikes[i]->pageReads(),std::memory_order_relaxed);
+            retiredErrors.fetch_add(strikes[i]->errors(),std::memory_order_relaxed);
+            strikes[i].reset();
+            reclaimedBytes.fetch_add(size,std::memory_order_relaxed);
+        }
+        retirement[i].store(2,std::memory_order_release);
+    }
     void work() noexcept {
         while(!stopWorker.load(std::memory_order_acquire)){
             AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
             for(std::size_t i=0;i<count;++i){
+                if(!live(i)){reclaimRetired(i);continue;}
                 std::uint64_t candidate=0;
                 if(strikes[i]->nextDeadline(candidate)&&(!best||candidate<due)){best=strikes[i].get();due=candidate;}
             }
@@ -56,7 +75,7 @@ public:
     bool add(std::unique_ptr<AsyncStrike> strike) noexcept {
         if(running||!strike||!strike->usesSharedWorker()||count>=maxStrikes||
            strike->residentBytes()>budget-bytes)return false;
-        bytes+=strike->residentBytes();strikes[count++]=std::move(strike);return true;
+        bytes+=strike->residentBytes();retirement[count].store(0,std::memory_order_relaxed);strikes[count++]=std::move(strike);return true;
     }
     // Optional bounded, synchronous warmup on the preparation thread,
     // before starting the shared worker. Existing PCM slots are reused.
@@ -91,6 +110,16 @@ public:
         stopWorker.store(true,std::memory_order_release);
         if(worker.joinable())worker.join();
         running=false;for(auto& v:voices)v={};
+        for(std::size_t i=0;i<count;++i)reclaimRetired(i);
+        bytes-=reclaimedBytes.exchange(0,std::memory_order_relaxed);
+        std::size_t out=0;
+        for(std::size_t i=0;i<count;++i)if(strikes[i]){
+            if(out!=i)strikes[out]=std::move(strikes[i]);
+            primed[out]=primed[i];triggered[out]=triggered[i];
+            retirement[out].store(0,std::memory_order_relaxed);++out;
+        }
+        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;retirement[i].store(0,std::memory_order_relaxed);}
+        count=out;
     }
     // Quiescent retirement only: indices are deliberately stable while running.
     // Called after the audio owner has stopped and the disk worker is joined.
@@ -108,15 +137,32 @@ public:
         for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;}
         count=out;return removed;
     }
+    // Single audio-owner call: reject the selected bank and any bank with
+    // active voices. Indices remain stable until stop; no allocation or join.
+    bool retireInactiveBank(std::uint64_t generation) noexcept {
+        if(!running||!generation||generation==activeEpoch)return false;
+        bool found=false;
+        for(std::size_t i=0;i<count;++i)if(live(i)&&strikes[i]->generation()==generation){
+            found=true;
+            for(const auto& v:voices)if(v.strike==strikes[i].get())return false;
+        }
+        if(!found)return false;
+        for(std::size_t i=0;i<count;++i)if(live(i)&&strikes[i]->generation()==generation)
+            retirement[i].store(1,std::memory_order_release);
+        return true;
+    }
+    bool retirementComplete(std::size_t i) const noexcept {
+        return i<count&&retirement[i].load(std::memory_order_acquire)==2;
+    }
     bool switchBank(std::uint64_t generation) noexcept {
         if(!running)return false;
-        for(std::size_t i=0;i<count;++i)if(strikes[i]->generation()==generation){
+        for(std::size_t i=0;i<count;++i)if(live(i)&&strikes[i]->generation()==generation){
             activeEpoch=generation;return true;
         }
         return false;
     }
     bool trigger(std::size_t index,double rate,int velocity) noexcept {
-        if(!running||index>=count||velocity<1||velocity>127||
+        if(!running||index>=count||!live(index)||velocity<1||velocity>127||
            strikes[index]->generation()!=activeEpoch)return false;
         for(auto& v:voices)if(!v.strike){
             if(!v.cursor.start(*strikes[index],rate))return false;
@@ -127,18 +173,18 @@ public:
     std::size_t active() const noexcept {
         std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
     }
-    std::uint64_t residentBytes() const noexcept{return bytes;}
+    std::uint64_t residentBytes() const noexcept{return bytes-reclaimedBytes.load(std::memory_order_relaxed);}
     std::uint64_t underruns() const noexcept{return misses;}
     std::uint64_t droppedVoices() const noexcept{return dropped;}
     std::uint64_t rejectedPageRequests() const noexcept{return requestRejects;}
     std::uint64_t pageReads() const noexcept{
-        std::uint64_t n=0;for(std::size_t i=0;i<count;++i)n+=strikes[i]->pageReads();return n;
+        std::uint64_t n=retiredReads.load(std::memory_order_relaxed);for(std::size_t i=0;i<count;++i)if(live(i))n+=strikes[i]->pageReads();return n;
     }
     std::uint64_t errors() const noexcept{
-        std::uint64_t n=0;for(std::size_t i=0;i<count;++i)n+=strikes[i]->errors();return n;
+        std::uint64_t n=retiredErrors.load(std::memory_order_relaxed);for(std::size_t i=0;i<count;++i)if(live(i))n+=strikes[i]->errors();return n;
     }
     bool pageReady(std::size_t index,std::int64_t base) const noexcept {
-        return index<count&&strikes[index]->pageReady(strikes[index]->generation(),base);
+        return index<count&&live(index)&&strikes[index]->pageReady(strikes[index]->generation(),base);
     }
     // Bounded lookahead window. Preserve pages needed by ANY active voice;
     // current block requests precede lookahead requests. A six-page cache
@@ -154,16 +200,18 @@ public:
             future[v].valid=range(voices[v],horizon,future[v].first,future[v].last);
         }
         for(std::size_t i=0;i<count;++i){
+            if(!live(i))continue;
             auto* s=strikes[i].get();
             s->reclaim([&](std::int64_t base){
                 const auto initialBase=s->firstStreamPage();
                 const bool initial=primed[i]>0&&initialBase>=0&&base>=initialBase&&
                     base<initialBase+static_cast<std::int64_t>(primed[i])*s->pageSpan();
-                if(initial&&!triggered[i])return true;
+                // Reserve the warmed attack pages across successive triggers.
+                // At least three slots remain available for the streamed tail.
+                if(initial)return true;
                 for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike==s){
                     if(future[v].valid&&base>=future[v].first&&base<=future[v].last)return true;
-                    if(initial&&static_cast<double>(voices[v].cursor.elapsed)*voices[v].cursor.step<
-                        static_cast<double>(base+s->pageSpan()))return true;
+
                 }
                 return false;
             });
