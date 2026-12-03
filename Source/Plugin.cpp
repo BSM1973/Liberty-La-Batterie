@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
+#include "MultiMicImport.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1012,6 +1013,70 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         for(int ch=0;ch<channels;++ch)for(int i=0;i<8;++i)data.setSample(ch,i,ch==0?left:right);
         return writer->writeFromAudioSampleBuffer(data,0,8);
     };
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-index-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        auto make=[&](const char* name,int channels,double rate,int frames){
+            auto file=dir.getChildFile(name);
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(file);
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),rate,
+                static_cast<unsigned>(channels),24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();
+            juce::AudioBuffer<float> pcm(channels,frames);
+            pcm.clear();pcm.setSample(0,0,.25f);
+            return writer->writeFromAudioSampleBuffer(pcm,0,frames);
+        };
+        bool written=made;
+        written=make("38_v080_rr01_close1.wav",1,48000.,512)&&written;
+        written=make("38_v080_rr01_ohl.wav",2,48000.,512)&&written;
+        written=make("38_v080_rr02_close1.wav",1,48000.,512)&&written;
+        written=make("38_v080_rr02_ohl.wav",2,48000.,512)&&written;
+        written=make("38_v090_rr01_ohl.wav",2,44100.,512)&&written;
+        written=make("38_v090_rr01_close1.wav",1,48000.,512)&&written;
+        written=make("36_v127_rr01_stereo.wav",2,48000.,128)&&written;
+        check(written,"multimic import native WAV fixtures created");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        const auto plan=static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft));
+        const auto a=dir.getChildFile("38_v080_rr01_close1.wav"),b=dir.getChildFile("38_v080_rr01_ohl.wav");
+        const auto c=dir.getChildFile("38_v080_rr02_close1.wav"),d=dir.getChildFile("38_v080_rr02_ohl.wav");
+        juce::Array<juce::File> files;files.add(d);files.add(b);files.add(c);files.add(a);
+        const auto imported=importIndex(files,plan,formats);
+        check(imported.status==ImportStatus::valid&&imported.takes.size()==2,"multimic import groups two strikes from shuffled files");
+        bool sorted=false,bytes=false,identity=false;
+        if(imported.takes.size()==2){
+            const auto& x=imported.takes[0];const auto& y=imported.takes[1];
+            sorted=x.take.roundRobin==1&&y.take.roundRobin==2&&x.take.stems[0].role==Role::closePrimary&&x.take.stems[1].role==Role::overheadLeft;
+            bytes=x.decodedBytes==512u*3u*sizeof(float)&&y.decodedBytes==x.decodedBytes;
+            identity=x.take.note==38&&x.take.velocity==80&&x.files[0]==a&&x.files[1]==b;
+        }
+        check(sorted,"multimic import deterministic strike and role order");
+        check(bytes,"multimic import exact decoded memory estimate");
+        check(identity,"multimic import retains source identities");
+        auto invalid=files;invalid.remove(0);
+        auto missing=importIndex(invalid,plan,formats);
+        check(missing.status==ImportStatus::missingStem&&missing.takes.empty(),"multimic import atomic missing microphone rejection");
+        invalid=files;invalid.add(a);
+        check(importIndex(invalid,plan,formats).status==ImportStatus::duplicateStem,"multimic import duplicate microphone rejected");
+        invalid.clear();invalid.add(dir.getChildFile("38_v090_rr01_ohl.wav"));invalid.add(dir.getChildFile("38_v090_rr01_close1.wav"));
+        check(importIndex(invalid,plan,formats).status==ImportStatus::invalidMetadata,"multimic import sample rate mismatch rejected");
+        invalid.clear();invalid.add(dir.getChildFile("128_v080_rr01_close1.wav"));
+        check(importIndex(invalid,plan,formats).status==ImportStatus::invalidName,"multimic import invalid MIDI key rejected");
+        invalid.clear();invalid.add(dir.getChildFile("36_v127_rr01_stereo.wav"));
+        check(importIndex(invalid,plan,formats).status==ImportStatus::unexpectedRole,"multimic import unexpected role rejected");
+        check(importIndex(invalid,roleBit(Role::legacyStereo),formats).status==ImportStatus::valid,"multimic import explicit legacy stereo indexing");
+        check(importIndex(files,0,formats).status==ImportStatus::invalidPlan,"multimic import empty plan rejected");
+        invalid.clear();
+        check(importIndex(invalid,plan,formats).status==ImportStatus::empty,"multimic import empty source rejected");
+        invalid.add(dir.getChildFile("38_v080_rr01_close1.flac"));invalid.add(b);
+        check(importIndex(invalid,plan,formats).status==ImportStatus::unreadable,"multimic import missing source file rejected");
+        check(dir.deleteRecursively(),"multimic import fixture cleanup");
+    }
+
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
     // note arrives; voices 0..62 must remain audible, not be stolen.
     {
