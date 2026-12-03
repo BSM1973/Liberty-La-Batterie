@@ -13,7 +13,7 @@ private:
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
     std::size_t count=0;
-    std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0;
+    std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
@@ -90,6 +90,7 @@ public:
     std::uint64_t residentBytes() const noexcept{return bytes;}
     std::uint64_t underruns() const noexcept{return misses;}
     std::uint64_t droppedVoices() const noexcept{return dropped;}
+    std::uint64_t rejectedPageRequests() const noexcept{return requestRejects;}
     std::uint64_t pageReads() const noexcept{
         std::uint64_t n=0;for(std::size_t i=0;i<count;++i)n+=strikes[i]->pageReads();return n;
     }
@@ -119,7 +120,7 @@ public:
             std::int64_t first=0,last=0;
             if(!range(v,pass?horizon:frames,first,last))continue;
             for(int n=0;n<AsyncStrike::pageSlots&&first<=last;++n,first+=v.strike->pageSpan())
-                v.strike->request(v.cursor.generation,first,clock+(pass?static_cast<std::uint64_t>(frames):0));
+                if(!v.strike->request(v.cursor.generation,first,clock+(pass?static_cast<std::uint64_t>(frames):0)))++requestRejects;
         }
     }
     // Output is additive, no temporary buffers, no heap/locks/I/O.
@@ -140,5 +141,12 @@ public:
         }
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }
+    // Integrated callback-like path: bounded prefetch and rendering, never waits.
+    int process(float* l,float* r,int frames,int lookahead=1024) noexcept {
+        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>4096)return 0;
+        prefetch(frames,lookahead);
+        return render(l,r,frames);
+    }
+
 };
 } // namespace lb::multimic

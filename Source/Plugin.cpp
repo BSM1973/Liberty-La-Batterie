@@ -1428,6 +1428,156 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(dir.deleteRecursively(),"multimic poly worker joined and files released");
     }
 
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-realtime-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        constexpr int length=4096,attack=1024,page=512,voiceTotal=64;
+        const std::array<const char*,7> roles{{"close1","close2","ohl","ohr","rooml","roomr","aux"}};
+        juce::Array<juce::File> files;
+        bool written=made;
+        // Distinct files and independent readers for each note and microphone.
+        for(int v=0;v<voiceTotal&&written;++v)for(int mic=0;mic<7&&written;++mic){
+            const auto name=juce::String(v)+"_v080_rr01_"+juce::String(roles[mic])+".wav";
+            const auto file=dir.getChildFile(name);
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(file);
+            if(!stream->openedOk()){written=false;break;}
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,
+                1u,24,juce::StringPairArray{},0));
+            if(!writer){written=false;break;}
+            stream.release();
+            juce::AudioBuffer<float> pcm(1,length);
+            for(int i=0;i<length;++i)
+                pcm.setSample(0,i,static_cast<float>(((i+v*3+mic*5)%17)-8)/32768.f);
+            written=writer->writeFromAudioSampleBuffer(pcm,0,length);
+            if(written)files.add(file);
+        }
+        check(written&&files.size()==448,"multimic realtime 448 distinct native WAV sources");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        const auto mask=static_cast<RoleMask>(supportedRoles&~roleBit(Role::legacyStereo));
+        const auto index=importIndex(files,mask,formats);
+        bool indexed=index.status==ImportStatus::valid&&index.takes.size()==voiceTotal;
+        if(indexed)for(int v=0;v<voiceTotal;++v)
+            indexed=indexed&&index.takes[static_cast<std::size_t>(v)].take.note==v&&
+                index.takes[static_cast<std::size_t>(v)].take.count==7;
+        check(indexed,"multimic realtime 64 independent strikes with seven stems");
+        Routes routes{};
+        for(int mic=0;mic<7;++mic)routes[static_cast<std::size_t>(mic)]=(mic%2==0?Matrix{1.f,0.f,0.f,0.f}:Matrix{0.f,0.f,1.f,0.f});
+        bool exact=indexed,readsOK=indexed,peaks=indexed,metrics=indexed,allPaced=indexed,accounting=indexed;
+        int completed=0;std::uint64_t pacedMisses=0,pacedDeadlines=0;
+        constexpr double rate=48000.;
+        for(int block:{32,64,128,256,512})for(int paced=0;paced<2;++paced){
+            if(!indexed)continue;
+            PolyStream engine;
+            bool prepared=true;
+            const auto before=lbAuditProcessMetrics();
+            for(const auto& item:index.takes){
+                auto strike=AsyncStrike::open(item,routes,formats,51,attack,page,64ull*1024*1024,true);
+                if(!strike||!engine.add(std::move(strike))){prepared=false;break;}
+            }
+            if(!prepared||!engine.start()){exact=false;allPaced=false;continue;}
+            const auto expectedBytes=64ull*7ull*(1025ull+6ull*513ull)*sizeof(float);
+            accounting=accounting&&engine.residentBytes()==expectedBytes;
+            std::array<float,512> l{},r{};
+            bool runOK=true,pcmOK=true;
+            std::size_t peakVoices=0;std::uint64_t callbacks=0,late=0;
+            double sumNs=0.,maxNs=0.;
+            const int total=length+3*block;
+            const auto began=std::chrono::steady_clock::now();
+            const auto processBefore=lbAuditProcessMetrics();
+            for(int pos=0;pos<total;pos+=block){
+                if(pos<4*block)for(int v=0;v<16;++v)
+                    runOK=engine.trigger(static_cast<std::size_t>(pos/block*16+v),rate,127)&&runOK;
+                peakVoices=std::max(peakVoices,engine.active());
+                l.fill(0.f);r.fill(0.f);
+                if(!paced){
+                    engine.prefetch(block,0);
+                    // Deterministic reference only: wait outside the timed renderer.
+                    for(int v=0;v<voiceTotal;++v){
+                        const int begin=pos-(v/16)*block;
+                        if(begin<0||begin>=length||begin+block<=attack)continue;
+                        const int first=std::max(begin,attack)/page*page;
+                        const int last=std::min(length-1,begin+block-1)/page*page;
+                        for(int base=first;base<=last;base+=page){
+                            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                            while(!engine.pageReady(static_cast<std::size_t>(v),base)&&!engine.errors()&&
+                                std::chrono::steady_clock::now()<until)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            if(!engine.pageReady(static_cast<std::size_t>(v),base)){runOK=false;break;}
+                        }
+                        if(!runOK)break;
+                    }
+                    if(!runOK)break;
+                }else{
+                    const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                        std::chrono::duration<double>(pos/rate));
+                    std::this_thread::sleep_until(due);
+                }
+                const auto t0=std::chrono::steady_clock::now();
+                const int n=paced?engine.process(l.data(),r.data(),block,1024):engine.render(l.data(),r.data(),block);
+                const double ns=std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-t0).count();
+                sumNs+=ns;maxNs=std::max(maxNs,ns);++callbacks;
+                if(ns>block/rate*1.e9)++late;
+                runOK=runOK&&n==block;
+                if(!paced)for(int i=0;i<block;++i){
+                    float el=0.f,er=0.f;
+                    for(int v=0;v<voiceTotal;++v){
+                        const int sample=pos+i-(v/16)*block;
+                        if(sample<0||sample>=length)continue;
+                        for(int mic=0;mic<7;++mic){
+                            const float x=static_cast<float>(((sample+v*3+mic*5)%17)-8)/32768.f;
+                            if(mic%2==0)el+=x;else er+=x;
+                        }
+                    }
+                    pcmOK=pcmOK&&std::abs(l[i]-el)<1.e-6f&&std::abs(r[i]-er)<1.e-6f;
+                }
+            }
+            const auto processAfter=lbAuditProcessMetrics();
+            const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+            const auto misses=engine.underruns(),physical=engine.pageReads(),errors=engine.errors();
+            const bool drained=engine.active()==0;
+            peaks=peaks&&peakVoices==64;
+            const bool measured=callbacks>0&&wall>0.&&std::isfinite(sumNs)&&std::isfinite(maxNs)&&
+                before.ok&&processBefore.ok&&processAfter.ok&&processAfter.cpuSeconds>=processBefore.cpuSeconds&&processAfter.rssBytes>0;
+            metrics=metrics&&measured;
+            if(!paced){exact=exact&&runOK&&pcmOK&&drained&&misses==0;
+                readsOK=readsOK&&physical==64ull*6ull*7ull&&errors==0;
+            }else{
+                allPaced=allPaced&&runOK&&drained&&errors==0;
+                pacedMisses+=misses;pacedDeadlines+=late;
+                if(runOK&&drained)++completed;
+            }
+            report+="MULTIMIC PERF mode="+juce::String(paced?"paced":"reference")+
+                " buffer="+juce::String(block)+" peak_voices="+juce::String(static_cast<int>(peakVoices))+
+                " sources=448 callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
+                " mean_callback_us="+juce::String(callbacks?sumNs/callbacks/1000.:0.,3)+
+                " peak_callback_us="+juce::String(maxNs/1000.,3)+
+                " deadline_misses="+juce::String(static_cast<juce::int64>(late))+
+                " underrun_voice_frames="+juce::String(static_cast<juce::int64>(misses))+
+                " rejected_page_requests="+juce::String(static_cast<juce::int64>(engine.rejectedPageRequests()))+
+                " stem_reads="+juce::String(static_cast<juce::int64>(physical))+
+                " read_errors="+juce::String(static_cast<juce::int64>(errors))+
+                " pcm_bytes="+juce::String(static_cast<juce::int64>(engine.residentBytes()))+
+                " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(processAfter.cpuSeconds-processBefore.cpuSeconds)/wall:0.,3)+
+                " rss_bytes="+juce::String(static_cast<juce::int64>(processAfter.rssBytes))+
+                " process_peak_rss_bytes="+juce::String(static_cast<juce::int64>(processAfter.peakRssBytes))+"\n";
+            engine.stop();
+        }
+        check(exact,"multimic realtime exact PCM reference five buffers and staggered playheads");
+        check(readsOK,"multimic realtime reference physical stem reads and zero errors");
+        check(peaks,"multimic realtime 64 simultaneous voices at each buffer size");
+        check(accounting,"multimic realtime aggregate 448-source PCM accounting");
+        check(metrics,"multimic realtime native CPU RSS and callback timing captured");
+        check(allPaced&&completed==5,"multimic realtime five paced scenarios completed without read errors");
+        // Host scheduling and disk latency are observational, not a relaxed PCM
+        // correctness gate. Explicit counts must be reviewed before integration.
+        report+="MULTIMIC PACED TOTAL underrun_voice_frames="+juce::String(static_cast<juce::int64>(pacedMisses))+
+            " deadline_misses="+juce::String(static_cast<juce::int64>(pacedDeadlines))+"\n";
+        check(dir.deleteRecursively(),"multimic realtime all readers joined and sources released");
+    }
+
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
     // note arrives; voices 0..62 must remain audible, not be stolen.
     {
