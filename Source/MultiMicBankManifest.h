@@ -22,7 +22,8 @@ inline bool portableStemName(const juce::String& name) noexcept {
 inline juce::String bankContentHash(const juce::File& file){
     juce::FileInputStream input(file);
     if(!input.openedOk())return {};
-    const auto size=file.getSize(),modified=file.getLastModificationTime();
+    const auto size=file.getSize();
+    const auto modified=file.getLastModificationTime();
     if(size<1)return {};
     const auto hash=juce::SHA256(input,size).toHexString();
     if(input.getStatus().failed()||input.getPosition()!=size||

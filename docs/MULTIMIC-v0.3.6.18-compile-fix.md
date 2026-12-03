@@ -1,0 +1,3 @@
+# v0.3.6.18 — Corrective build SHA-256 manifest
+
+Run 47144279597 failed compilation on both macOS ARM64 and Windows x64. macOS Clang diagnosed inconsistent deduction of auto (int64 size and juce::Time modified), Windows MSVC C3538 at MultiMicBankManifest.h:25. Split the declaration into two independently deduced const auto declarations. No behavioral change, no altered tests, no changes to thresholds, production or release version. All five new checks (164 total), 240 acoustic references and 34 endurance jobs retained. Do not advance to v0.3.6.19 until the complete functional CI is green. Realtime qualification remains open.
