@@ -2,6 +2,7 @@
 #include "MultiMicTake.h"
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
+#include "MultiMicStream.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1161,6 +1162,84 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         const bool legacyOK=prepareStrike(stereo,legacy,stereoPcm,stereoRoute)&&voice.start(stereo,48000.,127);
         if(legacyOK)voice.render(sl.data(),sr.data(),8);
         check(legacyOK&&sl==close&&sr==room,"multimic voice legacy stereo identity PCM");
+    }
+
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-stream-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        auto make=[&](const char* name,int channels,int scale){
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(dir.getChildFile(name));
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,
+                static_cast<unsigned>(channels),24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();
+            juce::AudioBuffer<float> pcm(channels,17);
+            for(int ch=0;ch<channels;++ch)for(int i=0;i<17;++i)
+                pcm.setSample(ch,i,static_cast<float>((i-8)*scale*(ch==0?1:-1))/128.f);
+            return writer->writeFromAudioSampleBuffer(pcm,0,17);
+        };
+        bool written=made&&make("38_v080_rr01_close1.wav",1,1)&&make("38_v080_rr01_ohl.wav",2,2);
+        check(written,"multimic stream real WAV fixture written");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        juce::Array<juce::File> files;files.add(dir.getChildFile("38_v080_rr01_close1.wav"));
+        files.add(dir.getChildFile("38_v080_rr01_ohl.wav"));
+        auto index=importIndex(files,static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft)),formats);
+        check(index.status==ImportStatus::valid&&index.takes.size()==1,"multimic stream source index");
+        Routes routes{};routes[0]={1.f,0.f,0.f,0.f};routes[1]={0.f,0.f,0.f,1.f};
+        std::unique_ptr<StreamStrike> strike;
+        if(index.takes.size()==1)strike=StreamStrike::open(index.takes[0],routes,formats,4,3);
+        check(strike&&strike->ready(),"multimic stream owned readers and attack loaded");
+        check(strike&&strike->residentBytes()==(5u+4u)*3u*sizeof(float),"multimic stream bounded PCM memory accounting");
+        check(index.takes.size()==1&&!StreamStrike::open(index.takes[0],routes,formats,4,3,1),"multimic stream insufficient budget rejected");
+        bool attack=false,missing=false,serviceOK=false,reuse=false,aligned=false,complete=false,tail=false,invalid=false;
+        if(strike){
+            Frame fr{};
+            attack=strike->frame(3,.5f,fr)&&std::abs(fr.left+4.5f/128.f)<1.e-6f&&std::abs(fr.right-9.f/128.f)<1.e-6f;
+            missing=!strike->frame(4,.5f,fr)&&strike->requiredPage(4)==3&&fr.left==0.f&&fr.right==0.f;
+            serviceOK=strike->service(3)&&strike->pageReads()==2;
+            reuse=strike->service(3)&&strike->pageReads()==2;
+            invalid=!strike->service(-1)&&!strike->service(2)&&!strike->service(99);
+            StreamCursor cursor;
+            std::array<float,38> l{},r{};
+            const bool started=cursor.start(*strike,96000.);
+            int rendered=0;bool serviced=true;
+            for(int attempt=0;started&&attempt<32&&rendered<34;++attempt){
+                const int n=cursor.render(*strike,l.data()+rendered,r.data()+rendered,34-rendered);
+                rendered+=n;
+                if(rendered==34)break;
+                const auto needed=cursor.needed(*strike);
+                if(needed<0||!strike->service(needed)){serviced=false;break;}
+            }
+            aligned=true;
+            for(int i=0;i<34;++i){
+                const double position=std::min(16.,i*.5);
+                const double expected=(position-8.)/128.;
+                aligned=aligned&&std::abs(l[i]-expected)<1.e-6&&std::abs(r[i]+2.*expected)<1.e-6;
+            }
+            complete=started&&serviced&&rendered==34&&cursor.elapsed==34&&strike->pageReads()==10;
+            tail=cursor.render(*strike,l.data()+34,r.data()+34,4)==0&&cursor.needed(*strike)==-1&&l[34]==0.f&&r[34]==0.f;
+        }
+        check(attack,"multimic stream preloaded fractional attack PCM");
+        check(missing,"multimic stream missing page is not partially audible");
+        check(serviceOK,"multimic stream independently decodes both stems");
+        check(reuse,"multimic stream avoids repeated page read");
+        check(invalid,"multimic stream rejects invalid page requests");
+        check(aligned,"multimic stream shared fractional PCM across page boundaries");
+        check(complete,"multimic stream exact frame count and physical page read count");
+        check(tail,"multimic stream end preserves silence");
+        RequestQueue<3> queue;StreamRequest request{};
+        const bool queued=queue.push({0,3,80})&&queue.push({1,6,40})&&queue.push({2,9,40});
+        check(queued&&queue.size()==3&&!queue.push({3,12,10}),"multimic stream bounded request queue");
+        check(queue.push({0,3,20})&&queue.size()==3,"multimic stream duplicate requests coalesced");
+        check(queue.pop(request)&&request.strike==0&&request.deadline==20,"multimic stream earliest deadline prioritized");
+        bool ties=queue.pop(request)&&request.strike==1;
+        ties=ties&&queue.pop(request)&&request.strike==2&&!queue.pop(request);
+        check(ties,"multimic stream stable ties and empty queue");
+        strike.reset();check(dir.deleteRecursively(),"multimic stream reader lifetime and fixture cleanup");
     }
 
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
