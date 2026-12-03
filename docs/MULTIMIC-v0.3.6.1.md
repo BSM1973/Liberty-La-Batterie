@@ -1,0 +1,7 @@
+# v0.3.6.1 — Multi-microphone architecture foundation
+
+Prior gate: run 46928998584, commit 3646a81ffe6ed21efe70df510fc1c9e03ef1debb, all four executed jobs passed. Both platforms reported 240 distinct source recordings, 19 families, 59,950,592 compared frames, 2,538 streaming reads, zero underruns and zero read errors. This is the pinned stereo FreePats reference, not independent microphone tracks.
+
+This first foundation introduces a bounded synchronized strike descriptor: MIDI note, velocity, RR, up to eight role-tagged microphone stems, mono/stereo format, equal source sample rate, frame count and sample origin. Invalid keys, channels, roles, duplicate roles, incompatible alignment and mixed legacy stereo are rejected. The fixed-size prototype stereo matrix supports independently routed microphone frames, polarity and mute; gain validation is off-callback. The existing native audio audit exercises 15 synthetic assertions on these contracts.
+
+The production stereo player, import, state format, parameters, GUI, streaming worker and plugin package version remain unchanged. The new kernel is not connected to the production callback. No new UI controls or claimed real multichannel playback. Next after green: source-set import and strike indexing with authorized aligned recordings or explicit synthetic fixtures, then shared voice clock, per-stem streaming budgets and mixer routing. No sample files added. Actual microphone recordings, performance and acoustic phase alignment remain unqualified.

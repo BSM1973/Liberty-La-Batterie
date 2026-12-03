@@ -1,4 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "MultiMicTake.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -932,6 +933,47 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
     out.createDirectory();
     juce::String report;bool ok=true;
     auto check=[&](bool good,const juce::String& name){report+=(good?"PASS ":"FAIL ")+name+"\n";ok=ok&&good;};
+    {
+        using namespace lb::multimic;
+        Take take{};take.note=38;take.velocity=80;take.roundRobin=2;take.count=3;
+        take.stems[0]={Role::closePrimary,1,48000.,512,0};
+        take.stems[1]={Role::overheadLeft,1,48000.,512,0};
+        take.stems[2]={Role::roomRight,1,48000.,512,0};
+        check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        auto bad=take;bad.stems[1].role=Role::closePrimary;
+        check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
+        bad=take;bad.stems[1].frames=511;
+        check(validate(bad)==Status::unsynchronized,"multimic mismatched duration rejected");
+        bad=take;bad.stems[1].rate=44100.;
+        check(validate(bad)==Status::unsynchronized,"multimic mismatched rate rejected");
+        bad=take;bad.stems[1].origin=1;
+        check(validate(bad)==Status::unsynchronized,"multimic mismatched sample origin rejected");
+        bad=take;bad.count=capacity+1;
+        check(validate(bad)==Status::invalidCount,"multimic bounded stem count");
+        bad=take;bad.velocity=0;
+        check(validate(bad)==Status::invalidKey,"multimic invalid velocity rejected");
+        bad=take;bad.stems[1].channels=3;
+        check(validate(bad)==Status::invalidStem,"multimic invalid channel count rejected");
+        bad=take;bad.stems[1].role=static_cast<Role>(255);
+        check(validate(bad)==Status::invalidStem,"multimic invalid role rejected");
+        bad=take;bad.stems[0].role=Role::legacyStereo;
+        check(validate(bad)==Status::legacyConflict,"multimic legacy stem cannot be doubled");
+        Take legacy=take;legacy.count=1;legacy.stems[0]={Role::legacyStereo,2,44100.,512,0};
+        check(validate(legacy)==Status::valid,"multimic legacy stereo descriptor");
+        Frames frames{};Routes routes{};
+        frames[0]={.25f,0.f};frames[1]={.5f,0.f};frames[2]={-.125f,0.f};
+        routes[0]={1.f,0.f,1.f,0.f};routes[1]={.5f,0.f,0.f,0.f};routes[2]={0.f,0.f,2.f,0.f};
+        const auto mixed=mixFrame(frames,routes,take.count);
+        check(validRoutes(routes)&&mixed.left==.5f&&mixed.right==0.f,"multimic independent stereo gain and polarity routing");
+        routes[1]={};const auto muted=mixFrame(frames,routes,take.count);
+        check(muted.left==.25f&&muted.right==0.f,"multimic isolated stem mute");
+        frames[0]={.125f,-.5f};routes[0]={1.f,0.f,0.f,1.f};
+        const auto stereo=mixFrame(frames,routes,legacy.count);
+        check(stereo.left==frames[0].left&&stereo.right==frames[0].right,"multimic legacy stereo identity routing");
+        routes[0].ll=std::numeric_limits<float>::quiet_NaN();
+        check(!validRoutes(routes),"multimic nonfinite routing rejected");
+    }
+
     {
         // Independent scalar reference, including unaligned buffers and non-vector tails.
         std::array<float,521> source{},actual{},expected{};
