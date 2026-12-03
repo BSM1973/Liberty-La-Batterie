@@ -12,7 +12,8 @@ private:
     struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f; };
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
-    std::array<bool,maxStrikes> primed{},triggered{};
+    std::array<int,maxStrikes> primed{};
+    std::array<bool,maxStrikes> triggered{};
     std::size_t count=0;
     std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
     std::uint64_t budget=256ull*1024*1024;
@@ -59,16 +60,23 @@ public:
     }
     // Optional bounded, synchronous warmup on the preparation thread,
     // before starting the shared worker. Existing PCM slots are reused.
-    bool primeInitialPages() noexcept {
-        if(running||!count)return false;
+    bool primeInitialPages(int pagesToPrime=1) noexcept {
+        // Leave at least three slots for actual tail streaming.
+        if(running||!count||pagesToPrime<1||pagesToPrime>3)return false;
         for(std::size_t i=0;i<count;++i){
-            auto& s=*strikes[i];const auto base=s.firstStreamPage();
-            if(base<0)continue;
-            if(!s.request(s.generation(),base,0))return false;
-            while(!s.pageReady(s.generation(),base)){
-                if(s.errors()||!s.serviceShared())return false;
+            auto& s=*strikes[i];const auto first=s.firstStreamPage();
+            if(first<0)continue;
+            int prepared=0;
+            for(int n=0;n<pagesToPrime;++n){
+                const auto base=first+static_cast<std::int64_t>(n)*s.pageSpan();
+                if(base>=s.length())break;
+                if(!s.request(s.generation(),base,0))return false;
+                while(!s.pageReady(s.generation(),base)){
+                    if(s.errors()||!s.serviceShared())return false;
+                }
+                ++prepared;
             }
-            primed[i]=true;
+            primed[i]=std::max(primed[i],prepared);
         }
         return true;
     }
@@ -83,6 +91,22 @@ public:
         stopWorker.store(true,std::memory_order_release);
         if(worker.joinable())worker.join();
         running=false;for(auto& v:voices)v={};
+    }
+    // Quiescent retirement only: indices are deliberately stable while running.
+    // Called after the audio owner has stopped and the disk worker is joined.
+    bool retireStoppedBank(std::uint64_t generation) noexcept {
+        if(running||!generation)return false;
+        bool removed=false;std::size_t out=0;
+        for(std::size_t i=0;i<count;++i){
+            if(strikes[i]->generation()==generation){
+                bytes-=strikes[i]->residentBytes();strikes[i].reset();removed=true;
+            }else{
+                if(out!=i)strikes[out]=std::move(strikes[i]);
+                primed[out]=primed[i];triggered[out]=triggered[i];++out;
+            }
+        }
+        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;}
+        count=out;return removed;
     }
     bool switchBank(std::uint64_t generation) noexcept {
         if(!running)return false;
@@ -132,7 +156,9 @@ public:
         for(std::size_t i=0;i<count;++i){
             auto* s=strikes[i].get();
             s->reclaim([&](std::int64_t base){
-                const bool initial=primed[i]&&base==s->firstStreamPage();
+                const auto initialBase=s->firstStreamPage();
+                const bool initial=primed[i]>0&&initialBase>=0&&base>=initialBase&&
+                    base<initialBase+static_cast<std::int64_t>(primed[i])*s->pageSpan();
                 if(initial&&!triggered[i])return true;
                 for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike==s){
                     if(future[v].valid&&base>=future[v].first&&base<=future[v].last)return true;

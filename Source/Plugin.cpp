@@ -1478,7 +1478,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 if(!strike||!engine.add(std::move(strike))){prepared=false;break;}
             }
             const auto warmStart=std::chrono::steady_clock::now();
-            const bool warmed=prepared&&(!paced||engine.primeInitialPages());
+            const bool warmed=prepared&&(!paced||engine.primeInitialPages(2));
             const double warmMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-warmStart).count();
             const auto warmReads=engine.pageReads();
             if(!warmed||!engine.start()){exact=false;allPaced=false;continue;}
@@ -1520,7 +1520,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                     std::this_thread::sleep_until(due);
                 }
                 const auto t0=std::chrono::steady_clock::now();
-                const int n=paced?engine.process(l.data(),r.data(),block,1024):engine.render(l.data(),r.data(),block);
+                const int n=paced?engine.process(l.data(),r.data(),block,2048):engine.render(l.data(),r.data(),block);
                 const double ns=std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-t0).count();
                 sumNs+=ns;maxNs=std::max(maxNs,ns);++callbacks;
                 if(ns>block/rate*1.e9)++late;
@@ -1581,6 +1581,125 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         // correctness gate. Explicit counts must be reviewed before integration.
         report+="MULTIMIC PACED TOTAL underrun_voice_frames="+juce::String(static_cast<juce::int64>(pacedMisses))+
             " deadline_misses="+juce::String(static_cast<juce::int64>(pacedDeadlines))+"\n";
+
+        // Re-use the exact same 448 source files. Four host rates; source rate
+        // remains 48 kHz. A reference pass and three paced repetitions per case.
+        bool stableReference=indexed,stablePaced=indexed,stablePeaks=indexed,stableMetrics=indexed;
+        int referenceCases=0,pacedCases=0;std::uint64_t totalMiss=0,totalLate=0;
+        for(double hostRate:{44100.,48000.,96000.,192000.})for(int block:{32,64,128,256,512})for(int paced=0;paced<2;++paced){
+            if(!indexed)continue;
+            PolyStream engine;
+            bool prepared=true;
+            for(const auto& item:index.takes){
+                auto strike=AsyncStrike::open(item,routes,formats,61,attack,page,64ull*1024*1024,true);
+                if(!strike||!engine.add(std::move(strike))){prepared=false;break;}
+            }
+            if(!prepared||(paced&&!engine.primeInitialPages(2))||!engine.start()){
+                stableReference=false;stablePaced=false;continue;
+            }
+            const double step=48000./hostRate;
+            const int duration=static_cast<int>(std::ceil(length/step));
+            const int cycle=((duration+3*block+block-1)/block)*block;
+            const int repeats=paced?3:1;
+            const int total=cycle*repeats;
+            const auto before=lbAuditProcessMetrics();
+            const auto began=std::chrono::steady_clock::now();
+            std::array<float,512> l{},r{};
+            bool runOK=true,pcmOK=true;
+            std::size_t peak=0;std::uint64_t callbacks=0,late=0,wakeLate=0;
+            double sum=0.,maximum=0.,wakePeak=0.;
+            for(int pos=0;pos<total&&runOK;pos+=block){
+                const int local=pos%cycle;
+                if(local<4*block)for(int v=0;v<16;++v)
+                    runOK=engine.trigger(static_cast<std::size_t>(local/block*16+v),hostRate,127)&&runOK;
+                peak=std::max(peak,engine.active());
+                l.fill(0.f);r.fill(0.f);
+                if(!paced){
+                    engine.prefetch(block,0);
+                    for(int v=0;v<voiceTotal&&runOK;++v){
+                        const int elapsed=local-(v/16)*block;
+                        if(elapsed<0||elapsed>=duration)continue;
+                        const auto a=static_cast<int>(elapsed*step);
+                        const auto z=static_cast<int>(std::min(static_cast<double>(length-1),(elapsed+block-1)*step));
+                        if(z<attack)continue;
+                        for(int base=std::max(a,attack)/page*page;base<=z/page*page;base+=page){
+                            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                            while(!engine.pageReady(static_cast<std::size_t>(v),base)&&!engine.errors()&&
+                                std::chrono::steady_clock::now()<until)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            if(!engine.pageReady(static_cast<std::size_t>(v),base)){runOK=false;break;}
+                        }
+                    }
+                    if(!runOK)break;
+                }else{
+                    const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                        std::chrono::duration<double>(pos/hostRate));
+                    std::this_thread::sleep_until(due);
+                    const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
+                    wakePeak=std::max(wakePeak,wake);if(wake>block/hostRate*1.e6)++wakeLate;
+                }
+                const auto t0=std::chrono::steady_clock::now();
+                const int n=paced?engine.process(l.data(),r.data(),block,2048):engine.render(l.data(),r.data(),block);
+                const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                sum+=us;maximum=std::max(maximum,us);++callbacks;
+                if(us>block/hostRate*1.e6)++late;
+                runOK=runOK&&n==block;
+                if(!paced)for(int i=0;i<block;++i){
+                    float el=0.f,er=0.f;
+                    for(int v=0;v<voiceTotal;++v){
+                        const int elapsed=local+i-(v/16)*block;
+                        if(elapsed<0)continue;
+                        const double at=elapsed*step;
+                        if(at>=length)continue;
+                        const int a=static_cast<int>(at),z=std::min(a+1,length-1);
+                        const float frac=static_cast<float>(at-a);
+                        for(int mic=0;mic<7;++mic){
+                            const float x=static_cast<float>(((a+v*3+mic*5)%17)-8)/32768.f;
+                            const float y=static_cast<float>(((z+v*3+mic*5)%17)-8)/32768.f;
+                            const float value=x+(y-x)*frac;
+                            if(mic%2==0)el+=value;else er+=value;
+                        }
+                    }
+                    pcmOK=pcmOK&&std::abs(l[i]-el)<2.e-6f&&std::abs(r[i]-er)<2.e-6f;
+                }
+            }
+            const auto after=lbAuditProcessMetrics();
+            const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+            const auto misses=engine.underruns();
+            const bool drained=engine.active()==0&&engine.errors()==0;
+            stablePeaks=stablePeaks&&peak==64;
+            stableMetrics=stableMetrics&&callbacks>0&&wall>0.&&before.ok&&after.ok&&after.rssBytes>0&&
+                after.cpuSeconds>=before.cpuSeconds&&std::isfinite(maximum);
+            if(paced){
+                stablePaced=stablePaced&&runOK&&drained;totalMiss+=misses;totalLate+=late;
+                if(runOK&&drained)++pacedCases;
+            }else{
+                stableReference=stableReference&&runOK&&drained&&pcmOK&&misses==0;
+                if(runOK&&drained&&pcmOK&&misses==0)++referenceCases;
+            }
+            report+="MULTIMIC STABILITY mode="+juce::String(paced?"paced":"reference")+
+                " host_rate="+juce::String(hostRate,0)+" buffer="+juce::String(block)+
+                " repeats="+juce::String(repeats)+" callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
+                " peak_voices="+juce::String(static_cast<int>(peak))+
+                " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+
+                " peak_callback_us="+juce::String(maximum,3)+
+                " deadline_misses="+juce::String(static_cast<juce::int64>(late))+
+                " wake_late_blocks="+juce::String(static_cast<juce::int64>(wakeLate))+
+                " wake_peak_us="+juce::String(wakePeak,3)+
+                " underrun_voice_frames="+juce::String(static_cast<juce::int64>(misses))+
+                " rejected_page_requests="+juce::String(static_cast<juce::int64>(engine.rejectedPageRequests()))+
+                " stem_reads="+juce::String(static_cast<juce::int64>(engine.pageReads()))+
+                " read_errors="+juce::String(static_cast<juce::int64>(engine.errors()))+
+                " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " rss_bytes="+juce::String(static_cast<juce::int64>(after.rssBytes))+"\n";
+            engine.stop();
+        }
+        check(stableReference&&referenceCases==20,"multimic stability fractional PCM at four host rates and five buffers");
+        check(stablePaced&&pacedCases==20,"multimic stability three paced repetitions across twenty configurations");
+        check(stablePeaks,"multimic stability 64 voices at all rates and buffers");
+        check(stableMetrics,"multimic stability CPU RSS processing and wake timing captured");
+        report+="MULTIMIC STABILITY PACED TOTAL underrun_voice_frames="+juce::String(static_cast<juce::int64>(totalMiss))+
+            " deadline_misses="+juce::String(static_cast<juce::int64>(totalLate))+"\n";
         check(dir.deleteRecursively(),"multimic realtime all readers joined and sources released");
     }
 
@@ -1651,6 +1770,29 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(warm,"multimic optimization warmup shared existing pages");
         check(held,"multimic optimization retains untriggered bank initial page");
         check(bank,"multimic optimization preloaded bank switches without attack misses");
+
+        bool twoPages=false,retired=false,blocked=false;
+        if(index.takes.size()==1){
+            PolyStream engine;
+            auto a=AsyncStrike::open(index.takes[0],routes,formats,74,8,8,64ull*1024*1024,true);
+            auto b=AsyncStrike::open(index.takes[0],routes,formats,75,8,8,64ull*1024*1024,true);
+            if(a&&b&&engine.add(std::move(a))&&engine.add(std::move(b))){
+                const auto bytes=engine.residentBytes();
+                twoPages=engine.primeInitialPages(2)&&engine.pageReads()==8&&engine.start();
+                if(twoPages){
+                    engine.prefetch(8,0);
+                    twoPages=engine.pageReady(0,8)&&engine.pageReady(0,16)&&engine.pageReady(1,8)&&engine.pageReady(1,16);
+                    blocked=!engine.retireStoppedBank(74)&&engine.residentBytes()==bytes;
+                    engine.stop();
+                    retired=engine.retireStoppedBank(74)&&engine.residentBytes()==bytes/2&&
+                        !engine.retireStoppedBank(74)&&engine.start()&&engine.trigger(0,48000.,127);
+                    engine.stop();
+                }
+            }
+        }
+        check(twoPages,"multimic stability two initial pages retained in both preloaded banks");
+        check(blocked,"multimic stability rejects retirement while worker running");
+        check(retired,"multimic stability quiescent bank retirement releases PCM and preserves remaining bank");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
