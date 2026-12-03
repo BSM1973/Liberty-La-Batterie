@@ -199,13 +199,37 @@ public:
         }
         return done;
     }
-    // Called only by the audio owner. In-flight pages remain owned by the worker.
-    template<typename Keep> void reclaim(Keep keep) noexcept {
+    // Single audio owner can cancel obsolete queued requests by CAS.
+    // Once the worker claims filling, it exclusively owns the slot until
+    // publication. The worker reads base only after its successful claim.
+    template<typename Keep> std::uint64_t reclaim(Keep keep) noexcept {
+        std::uint64_t cancelled=0;
         for(auto& p:pages){
             const auto state=p.state.load(std::memory_order_acquire);
-            if((state==readySlot||state==failed)&&!keep(p.base))
-                p.state.store(freeSlot,std::memory_order_release);
+            if(state!=readySlot&&state!=failed&&state!=requested)continue;
+            if(keep(p.base))continue;
+            if(state==requested){
+                int expected=requested;
+                if(p.state.compare_exchange_strong(expected,freeSlot,std::memory_order_acq_rel))++cancelled;
+            }else p.state.store(freeSlot,std::memory_order_release);
         }
+        return cancelled;
+    }
+    // Urgent requests may displace one speculative slot, never filling
+    // pages or any page protected by the caller's current-block set.
+    template<typename Keep> bool evictSpeculative(Keep keep,std::uint64_t& cancelled) noexcept {
+        for(auto& p:pages){
+            const auto state=p.state.load(std::memory_order_acquire);
+            if(state!=readySlot&&state!=failed&&state!=requested)continue;
+            if(keep(p.base))continue;
+            if(state==requested){
+                int expected=requested;
+                if(!p.state.compare_exchange_strong(expected,freeSlot,std::memory_order_acq_rel))continue;
+                ++cancelled;
+            }else p.state.store(freeSlot,std::memory_order_release);
+            return true;
+        }
+        return false;
     }
     std::int64_t length() const noexcept{return take.stems[0].frames;}
     double sourceRate() const noexcept{return take.stems[0].rate;}

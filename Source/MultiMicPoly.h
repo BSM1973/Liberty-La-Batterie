@@ -9,7 +9,7 @@ class PolyStream final {
 public:
     static constexpr std::size_t maxVoices=64,maxStrikes=128;
 private:
-    struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f; };
+    struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f;std::size_t index=0; };
     std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
     std::array<Voice,maxVoices> voices{};
     std::array<int,maxStrikes> primed{};
@@ -19,6 +19,7 @@ private:
     std::atomic<std::uint64_t> reclaimedBytes{0},retiredReads{0},retiredErrors{0};
     std::size_t count=0;
     std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0,requestRejects=0;
+    std::uint64_t cancelledRequests=0,urgentRejects=0,speculativeEvictions=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
@@ -58,13 +59,7 @@ private:
         last=v.strike->requiredPage(static_cast<std::int64_t>(end));
         if(last<0)return false;
         first=v.strike->requiredPage(static_cast<std::int64_t>(pos));
-        if(first<0){
-            // Find first streamed page; bounded binary search over source frames.
-            auto lo=static_cast<std::int64_t>(pos),hi=static_cast<std::int64_t>(end);
-            while(lo<hi){const auto mid=lo+(hi-lo)/2;
-                if(v.strike->requiredPage(mid)<0)lo=mid+1;else hi=mid;}
-            first=v.strike->requiredPage(lo);
-        }
+        if(first<0)first=v.strike->firstStreamPage();
         return first>=0&&first<=last;
     }
 public:
@@ -166,7 +161,7 @@ public:
            strikes[index]->generation()!=activeEpoch)return false;
         for(auto& v:voices)if(!v.strike){
             if(!v.cursor.start(*strikes[index],rate))return false;
-            v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;triggered[index]=true;return true;
+            v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;v.index=index;triggered[index]=true;return true;
         }
         ++dropped;return false; // no implicit stealing
     }
@@ -177,6 +172,9 @@ public:
     std::uint64_t underruns() const noexcept{return misses;}
     std::uint64_t droppedVoices() const noexcept{return dropped;}
     std::uint64_t rejectedPageRequests() const noexcept{return requestRejects;}
+    std::uint64_t cancelledPageRequests() const noexcept{return cancelledRequests;}
+    std::uint64_t urgentPageRejects() const noexcept{return urgentRejects;}
+    std::uint64_t evictedSpeculativePages() const noexcept{return speculativeEvictions;}
     std::uint64_t pageReads() const noexcept{
         std::uint64_t n=retiredReads.load(std::memory_order_relaxed);for(std::size_t i=0;i<count;++i)if(live(i))n+=strikes[i]->pageReads();return n;
     }
@@ -195,42 +193,48 @@ public:
 
         struct Window {std::int64_t first=0,last=-1;bool valid=false;};
         std::array<Window,maxVoices> current{},future{};
+        std::array<int,maxStrikes> heads;heads.fill(-1);
+        std::array<int,maxVoices> next;next.fill(-1);
         for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
+            const auto index=voices[v].index;
+            next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            // Keep at least the requested source-frame lead when upsampling;
-            // lookahead zero remains a strict deterministic current-block test.
             const int adaptive=lookahead>0?std::min(8192,std::max(horizon,
                 frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
             future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
         }
-        for(std::size_t i=0;i<count;++i){
-            if(!live(i))continue;
+        auto protectedPage=[&](std::size_t i,std::int64_t base,bool immediate){
             auto* s=strikes[i].get();
-            s->reclaim([&](std::int64_t base){
-                const auto initialBase=s->firstStreamPage();
-                const bool initial=primed[i]>0&&initialBase>=0&&base>=initialBase&&
-                    base<initialBase+static_cast<std::int64_t>(primed[i])*s->pageSpan();
-                // Reserve the warmed attack pages across successive triggers.
-                // At least three slots remain available for the streamed tail.
-                if(initial)return true;
-                for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike==s){
-                    if(future[v].valid&&base>=future[v].first&&base<=future[v].last)return true;
-
-                }
-                return false;
-            });
+            const auto initial=s->firstStreamPage();
+            if(primed[i]>0&&initial>=0&&base>=initial&&
+                base<initial+static_cast<std::int64_t>(primed[i])*s->pageSpan())return true;
+            for(int v=heads[i];v>=0;v=next[static_cast<std::size_t>(v)]){
+                const auto& w=immediate?current[static_cast<std::size_t>(v)]:future[static_cast<std::size_t>(v)];
+                if(w.valid&&base>=w.first&&base<=w.last)return true;
+            }
+            return false;
+        };
+        for(std::size_t i=0;i<count;++i)if(live(i)){
+            cancelledRequests+=strikes[i]->reclaim([&](std::int64_t base){return protectedPage(i,base,false);});
         }
         for(int pass=0;pass<2;++pass)for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
-            auto& voice=voices[v];const auto& w=pass?future[v]:current[v];
+            auto& voice=voices[v];auto& s=*voice.strike;
+            const auto& w=pass?future[v]:current[v];
             if(!w.valid)continue;
             auto first=w.first;
-            // Do not request the current range twice; order pages by estimated
-            // first-use deadline, with immediate requests ahead of lookahead.
-            if(pass&&current[v].valid)first=std::max(first,current[v].last+voice.strike->pageSpan());
-            for(int n=0;n<AsyncStrike::pageSlots&&first<=w.last;++n,first+=voice.strike->pageSpan()){
+            if(pass&&current[v].valid)first=std::max(first,current[v].last+s.pageSpan());
+            for(int n=0;n<AsyncStrike::pageSlots&&first<=w.last;++n,first+=s.pageSpan()){
                 const double position=static_cast<double>(voice.cursor.elapsed)*voice.cursor.step;
                 const auto delay=static_cast<std::uint64_t>(std::max(0.,(static_cast<double>(first)-position)/voice.cursor.step));
-                if(!voice.strike->request(voice.cursor.generation,first,clock+(pass?delay:0)))++requestRejects;
+                const auto due=clock+(pass?delay:0);
+                bool accepted=s.request(voice.cursor.generation,first,due);
+                if(!accepted&&!pass&&s.evictSpeculative([&](std::int64_t base){
+                    return protectedPage(voice.index,base,true);
+                },cancelledRequests)){
+                    ++speculativeEvictions;
+                    accepted=s.request(voice.cursor.generation,first,due);
+                }
+                if(!accepted){++requestRejects;if(!pass)++urgentRejects;}
             }
         }
     }
