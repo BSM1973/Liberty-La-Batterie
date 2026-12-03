@@ -26,6 +26,7 @@ private:
     std::array<Page,pageSlots> pages;
     int attackCount=0,pageSize=0;
     std::uint64_t bytes=0,epoch=0;
+    bool externalWorker=false;
     std::atomic<bool> stopWorker{false};
     std::atomic<std::uint64_t> diskReads{0},readErrors{0};
     std::thread worker;
@@ -38,28 +39,30 @@ private:
             if(!std::isfinite(dest.getSample(ch,n)))return false;
         return true;
     }
-    void work() noexcept {
-        while(!stopWorker.load(std::memory_order_acquire)){
-            int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
-            for(int i=0;i<pageSlots;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
-                const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
-                if(best<0||deadline<due){best=i;due=deadline;}
-            }
-            if(best<0){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
-            auto& p=pages[best];
-            int expected=requested;
-            if(!p.state.compare_exchange_strong(expected,filling,std::memory_order_acq_rel))continue;
-            const int count=static_cast<int>(std::min<std::int64_t>(pageSize+1,length()-p.base));
-            bool ok=true;
-            try {
-                for(std::size_t i=0;i<take.count;++i){
-                    if(!decode(*readers[i],p.pcm[i],count,p.base,take.stems[i].channels)){ok=false;break;}
-                    diskReads.fetch_add(1,std::memory_order_relaxed);
-                }
-            }catch(...){ok=false;}
-            if(!ok)readErrors.fetch_add(1,std::memory_order_relaxed);
-            p.state.store(ok?readySlot:failed,std::memory_order_release);
+    bool serviceOneInternal() noexcept {
+        int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
+        for(int i=0;i<pageSlots;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
+            const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
+            if(best<0||deadline<due){best=i;due=deadline;}
         }
+        if(best<0)return false;
+        auto& p=pages[best];int expected=requested;
+        if(!p.state.compare_exchange_strong(expected,filling,std::memory_order_acq_rel))return false;
+        const int count=static_cast<int>(std::min<std::int64_t>(pageSize+1,length()-p.base));
+        bool ok=true;
+        try {
+            for(std::size_t i=0;i<take.count;++i){
+                if(!decode(*readers[i],p.pcm[i],count,p.base,take.stems[i].channels)){ok=false;break;}
+                diskReads.fetch_add(1,std::memory_order_relaxed);
+            }
+        }catch(...){ok=false;}
+        if(!ok)readErrors.fetch_add(1,std::memory_order_relaxed);
+        p.state.store(ok?readySlot:failed,std::memory_order_release);
+        return true;
+    }
+    void work() noexcept {
+        while(!stopWorker.load(std::memory_order_acquire))
+            if(!serviceOneInternal())std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 public:
     AsyncStrike(const AsyncStrike&)=delete;
@@ -68,7 +71,7 @@ public:
     // Open and destroy only off the audio thread, with no outstanding audio users.
     static std::unique_ptr<AsyncStrike> open(const IndexedTake& index,const Routes& routing,
             juce::AudioFormatManager& formats,std::uint64_t generation,int attackFrames=65536,
-            int pageFrames=16384,std::uint64_t budget=64ull*1024*1024) {
+            int pageFrames=16384,std::uint64_t budget=64ull*1024*1024,bool sharedWorker=false) {
         if(!generation||validate(index.take)!=Status::valid||!validRoutes(routing)||
            attackFrames<1||attackFrames>65536||pageFrames<1||pageFrames>65536)return {};
         const auto length=index.take.stems[0].frames;
@@ -82,7 +85,7 @@ public:
         try {
             auto result=std::unique_ptr<AsyncStrike>(new AsyncStrike());
             result->take=index.take;result->routes=routing;result->epoch=generation;
-            result->attackCount=a;result->pageSize=pageFrames;result->bytes=memory;
+            result->attackCount=a;result->pageSize=pageFrames;result->bytes=memory;result->externalWorker=sharedWorker;
             for(std::size_t i=0;i<index.take.count;++i){
                 const auto& meta=index.take.stems[i];auto& reader=result->readers[i];
                 reader.reset(formats.createReaderFor(index.files[i]));
@@ -92,9 +95,29 @@ public:
                 if(!decode(*reader,result->attack[i],a,0,meta.channels))return {};
                 if(p>0)for(auto& page:result->pages)page.pcm[i].setSize(meta.channels,p);
             }
-            if(p>0)result->worker=std::thread([raw=result.get()]{raw->work();});
+            if(p>0&&!sharedWorker)result->worker=std::thread([raw=result.get()]{raw->work();});
             return result;
         }catch(...){return {};}
+    }
+    // External service is exclusive to the one shared disk worker.
+    bool usesSharedWorker() const noexcept{return externalWorker;}
+    bool nextDeadline(std::uint64_t& due) const noexcept {
+        if(!externalWorker)return false;
+        bool found=false;due=std::numeric_limits<std::uint64_t>::max();
+        for(const auto& p:pages)if(p.state.load(std::memory_order_acquire)==requested){
+            due=std::min(due,p.deadline.load(std::memory_order_relaxed));found=true;
+        }
+        return found;
+    }
+    bool serviceShared() noexcept{return externalWorker&&serviceOneInternal();}
+    int pageSpan() const noexcept{return pageSize;}
+    // Called only by the audio owner. In-flight pages remain owned by the worker.
+    template<typename Keep> void reclaim(Keep keep) noexcept {
+        for(auto& p:pages){
+            const auto state=p.state.load(std::memory_order_acquire);
+            if((state==readySlot||state==failed)&&!keep(p.base))
+                p.state.store(freeSlot,std::memory_order_release);
+        }
     }
     std::int64_t length() const noexcept{return take.stems[0].frames;}
     double sourceRate() const noexcept{return take.stems[0].rate;}

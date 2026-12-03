@@ -1,0 +1,144 @@
+#pragma once
+#include "MultiMicAsync.h"
+
+namespace lb::multimic {
+// Fixed voice pool and one shared disk worker. The prepared strikes are
+// immutable in identity and owned by this engine. Install before start;
+// no control-thread mutation while running. All audio calls have one owner.
+class PolyStream final {
+public:
+    static constexpr std::size_t maxVoices=64,maxStrikes=128;
+private:
+    struct Voice { AsyncStrike* strike=nullptr;AsyncCursor cursor{};float gain=0.f; };
+    std::array<std::unique_ptr<AsyncStrike>,maxStrikes> strikes{};
+    std::array<Voice,maxVoices> voices{};
+    std::size_t count=0;
+    std::uint64_t activeEpoch=0,bytes=0,clock=0,misses=0,dropped=0;
+    std::uint64_t budget=256ull*1024*1024;
+    std::atomic<bool> stopWorker{false};
+    std::thread worker;
+    bool running=false;
+    void work() noexcept {
+        while(!stopWorker.load(std::memory_order_acquire)){
+            AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
+            for(std::size_t i=0;i<count;++i){
+                std::uint64_t candidate=0;
+                if(strikes[i]->nextDeadline(candidate)&&(!best||candidate<due)){best=strikes[i].get();due=candidate;}
+            }
+            if(!best||!best->serviceShared())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    static bool range(const Voice& v,int frames,std::int64_t& first,std::int64_t& last) noexcept {
+        if(!v.strike||frames<1)return false;
+        const auto length=v.strike->length();
+        const auto pos=static_cast<double>(v.cursor.elapsed)*v.cursor.step;
+        if(pos>=static_cast<double>(length))return false;
+        const auto end=std::min(static_cast<double>(length-1),pos+(frames-1)*v.cursor.step);
+        last=v.strike->requiredPage(static_cast<std::int64_t>(end));
+        if(last<0)return false;
+        first=v.strike->requiredPage(static_cast<std::int64_t>(pos));
+        if(first<0){
+            // Find first streamed page; bounded binary search over source frames.
+            auto lo=static_cast<std::int64_t>(pos),hi=static_cast<std::int64_t>(end);
+            while(lo<hi){const auto mid=lo+(hi-lo)/2;
+                if(v.strike->requiredPage(mid)<0)lo=mid+1;else hi=mid;}
+            first=v.strike->requiredPage(lo);
+        }
+        return first>=0&&first<=last;
+    }
+public:
+    explicit PolyStream(std::uint64_t memoryBudget=256ull*1024*1024):budget(memoryBudget){}
+    PolyStream(const PolyStream&)=delete;
+    PolyStream& operator=(const PolyStream&)=delete;
+    ~PolyStream(){stop();}
+    bool add(std::unique_ptr<AsyncStrike> strike) noexcept {
+        if(running||!strike||!strike->usesSharedWorker()||count>=maxStrikes||
+           strike->residentBytes()>budget-bytes)return false;
+        bytes+=strike->residentBytes();strikes[count++]=std::move(strike);return true;
+    }
+    bool start(){
+        if(running||!count)return false;
+        stopWorker.store(false,std::memory_order_release);
+        try{worker=std::thread([this]{work();});}catch(...){return false;}
+        running=true;activeEpoch=strikes[0]->generation();return true;
+    }
+    // Only after audio owner has quiesced. No destruction/join on callback.
+    void stop() noexcept {
+        stopWorker.store(true,std::memory_order_release);
+        if(worker.joinable())worker.join();
+        running=false;for(auto& v:voices)v={};
+    }
+    bool switchBank(std::uint64_t generation) noexcept {
+        if(!running)return false;
+        for(std::size_t i=0;i<count;++i)if(strikes[i]->generation()==generation){
+            activeEpoch=generation;return true;
+        }
+        return false;
+    }
+    bool trigger(std::size_t index,double rate,int velocity) noexcept {
+        if(!running||index>=count||velocity<1||velocity>127||
+           strikes[index]->generation()!=activeEpoch)return false;
+        for(auto& v:voices)if(!v.strike){
+            if(!v.cursor.start(*strikes[index],rate))return false;
+            v.strike=strikes[index].get();v.gain=static_cast<float>(velocity)/127.f;return true;
+        }
+        ++dropped;return false; // no implicit stealing
+    }
+    std::size_t active() const noexcept {
+        std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
+    }
+    std::uint64_t residentBytes() const noexcept{return bytes;}
+    std::uint64_t underruns() const noexcept{return misses;}
+    std::uint64_t droppedVoices() const noexcept{return dropped;}
+    std::uint64_t pageReads() const noexcept{
+        std::uint64_t n=0;for(std::size_t i=0;i<count;++i)n+=strikes[i]->pageReads();return n;
+    }
+    std::uint64_t errors() const noexcept{
+        std::uint64_t n=0;for(std::size_t i=0;i<count;++i)n+=strikes[i]->errors();return n;
+    }
+    bool pageReady(std::size_t index,std::int64_t base) const noexcept {
+        return index<count&&strikes[index]->pageReady(strikes[index]->generation(),base);
+    }
+    // Bounded lookahead window. Preserve pages needed by ANY active voice;
+    // current block requests precede lookahead requests. A six-page cache
+    // can still saturate with widely scattered playheads.
+    void prefetch(int frames,int lookahead) noexcept {
+        if(!running||frames<1||frames>512||lookahead<0||lookahead>4096)return;
+        const int horizon=frames+lookahead;
+        for(std::size_t i=0;i<count;++i){
+            auto* s=strikes[i].get();
+            s->reclaim([&](std::int64_t base){
+                for(const auto& v:voices)if(v.strike==s){
+                    std::int64_t first=0,last=0;
+                    if(range(v,horizon,first,last)&&base>=first&&base<=last)return true;
+                }
+                return false;
+            });
+        }
+        for(int pass=0;pass<2;++pass)for(auto& v:voices)if(v.strike){
+            std::int64_t first=0,last=0;
+            if(!range(v,pass?horizon:frames,first,last))continue;
+            for(int n=0;n<AsyncStrike::pageSlots&&first<=last;++n,first+=v.strike->pageSpan())
+                v.strike->request(v.cursor.generation,first,clock+(pass?static_cast<std::uint64_t>(frames):0));
+        }
+    }
+    // Output is additive, no temporary buffers, no heap/locks/I/O.
+    int render(float* l,float* r,int frames) noexcept {
+        if(!running||!l||!r||l==r||frames<1||frames>512)return 0;
+        for(auto& v:voices)if(v.strike){
+            auto& c=v.cursor;auto& s=*v.strike;
+            for(int n=0;n<frames;++n){
+                const auto pos=static_cast<double>(c.elapsed)*c.step;
+                if(pos>=static_cast<double>(s.length())){v={};break;}
+                const auto a=static_cast<std::int64_t>(pos);Frame frame{};
+                if(s.frame(c.generation,a,static_cast<float>(pos-a),frame)){
+                    l[n]+=frame.left*v.gain;r[n]+=frame.right*v.gain;
+                }else{++misses;++c.underrunFrames;}
+                ++c.elapsed;
+                if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length())){v={};break;}
+            }
+        }
+        clock+=static_cast<std::uint64_t>(frames);return frames;
+    }
+};
+} // namespace lb::multimic

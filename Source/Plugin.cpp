@@ -4,6 +4,7 @@
 #include "MultiMicVoice.h"
 #include "MultiMicStream.h"
 #include "MultiMicAsync.h"
+#include "MultiMicPoly.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -1336,6 +1337,95 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             "multimic async replacement rejects retired generation");
         replacement.reset();
         check(dir.deleteRecursively(),"multimic async joins worker and releases files");
+    }
+
+
+    {
+        using namespace lb::multimic;
+        const auto dir=root.getChildFile("multimic-poly-fixture");
+        const bool made=dir.createDirectory().wasOk();
+        auto make=[&](const char* name,int channels){
+            juce::WavAudioFormat format;
+            auto stream=std::make_unique<juce::FileOutputStream>(dir.getChildFile(name));
+            if(!stream->openedOk())return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.get(),48000.,
+                static_cast<unsigned>(channels),24,juce::StringPairArray{},0));
+            if(!writer)return false;
+            stream.release();juce::AudioBuffer<float> pcm(channels,1024);
+            for(int ch=0;ch<channels;++ch)for(int i=0;i<1024;++i)
+                pcm.setSample(ch,i,(ch==0?1.f:-1.f)*static_cast<float>((i%17)-8)/4096.f);
+            return writer->writeFromAudioSampleBuffer(pcm,0,1024);
+        };
+        const bool written=made&&make("38_v080_rr01_close1.wav",1)&&make("38_v080_rr01_ohl.wav",2);
+        check(written,"multimic poly fixture written");
+        juce::AudioFormatManager formats;formats.registerBasicFormats();
+        juce::Array<juce::File> files;files.add(dir.getChildFile("38_v080_rr01_close1.wav"));
+        files.add(dir.getChildFile("38_v080_rr01_ohl.wav"));
+        const auto index=importIndex(files,static_cast<RoleMask>(roleBit(Role::closePrimary)|roleBit(Role::overheadLeft)),formats);
+        check(index.status==ImportStatus::valid&&index.takes.size()==1,"multimic poly indexed PCM");
+        Routes routes{};routes[0]={1.f,0.f,0.f,0.f};routes[1]={0.f,0.f,0.f,1.f};
+        bool all=true,capacityOK=true,sharing=true,swap=true,accounting=true,reject=true,clean=true,underrun=true;
+        std::uint64_t testedFrames=0;
+        for(int block:{32,64,128,256,512}){
+            PolyStream engine;
+            if(index.takes.size()!=1){all=false;break;}
+            auto a=AsyncStrike::open(index.takes[0],routes,formats,11,128,256,64ull*1024*1024,true);
+            auto b=AsyncStrike::open(index.takes[0],routes,formats,12,128,256,64ull*1024*1024,true);
+            const auto expectedBytes=2ull*(129ull+6ull*257ull)*3ull*sizeof(float);
+            accounting=accounting&&a&&b&&a->usesSharedWorker()&&b->usesSharedWorker();
+            if(!a||!b||!engine.add(std::move(a))||!engine.add(std::move(b))||!engine.start()){all=false;break;}
+            accounting=accounting&&engine.residentBytes()==expectedBytes;
+            reject=reject&&!engine.switchBank(99)&&!engine.trigger(1,48000.,127);
+            for(int i=0;i<64;++i)capacityOK=engine.trigger(0,48000.,127)&&capacityOK;
+            capacityOK=capacityOK&&engine.active()==64&&!engine.trigger(0,48000.,127)&&engine.droppedVoices()==1;
+            std::array<float,512> l{},r{};
+            auto wait=[&](std::size_t strike,int base){
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                while(std::chrono::steady_clock::now()<until){
+                    if(engine.pageReady(strike,base))return true;
+                    if(engine.errors())return false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }return false;
+            };
+            for(int pos=0;pos<1024;pos+=block){
+                engine.prefetch(block,0);
+                if(pos+block>128){
+                    const int first=(std::max(pos,128)/256)*256,last=(pos+block-1)/256*256;
+                    for(int base=first;base<=last;base+=256)all=wait(0,base)&&all;
+                }
+                l.fill(0.f);r.fill(0.f);
+                all=engine.render(l.data(),r.data(),block)==block&&all;
+                for(int i=0;i<block;++i){
+                    const float expected=64.f*static_cast<float>(((pos+i)%17)-8)/4096.f;
+                    all=all&&std::abs(l[i]-expected)<1.e-6f&&std::abs(r[i]+expected)<1.e-6f;
+                }
+                testedFrames+=static_cast<std::uint64_t>(block);
+                if(pos==0)swap=engine.switchBank(12)&&!engine.trigger(0,48000.,127)&&swap;
+            }
+            sharing=sharing&&engine.pageReads()==8&&engine.errors()==0;
+            underrun=underrun&&engine.underruns()==0;
+            clean=clean&&engine.active()==0;
+            swap=engine.trigger(1,48000.,127)&&swap;
+            l.fill(0.f);r.fill(0.f);engine.render(l.data(),r.data(),32);
+            swap=swap&&std::abs(l[0]+8.f/4096.f)<1.e-6f&&engine.active()==1;
+            engine.stop();
+        }
+        check(all&&testedFrames==5120,"multimic poly PCM at 32 64 128 256 512 frames");
+        check(capacityOK&&all,"multimic poly 64 voices and explicit overflow rejection");
+        check(sharing&&all,"multimic poly 64 voices share eight physical stem reads");
+        check(swap&&all,"multimic poly bank switch preserves old voices and triggers new bank");
+        check(accounting&&all,"multimic poly shared worker PCM memory accounting");
+        check(reject&&all,"multimic poly rejects unknown bank and inactive generation");
+        check(clean&&all,"multimic poly exact voice retirement");
+        check(underrun&&all,"multimic poly no misses with deterministically serviced pages");
+        bool budgetOK=false;
+        if(index.takes.size()==1){
+            PolyStream limited(1);
+            auto a=AsyncStrike::open(index.takes[0],routes,formats,13,128,256,64ull*1024*1024,true);
+            budgetOK=a&&!limited.add(std::move(a))&&!limited.start();
+        }
+        check(budgetOK,"multimic poly aggregate PCM budget enforced");
+        check(dir.deleteRecursively(),"multimic poly worker joined and files released");
     }
 
     // Full-polyphony boundary regression. Voice 63 ends exactly when a new
