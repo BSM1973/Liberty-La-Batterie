@@ -244,12 +244,23 @@ public:
         // Test harness is quiescent during installation/destruction.
         const juce::ScopedLock lock(getCallbackLock());resetVoices();auditMultimic=std::move(prepared);return true;
     }
-    std::unique_ptr<juce::XmlElement> auditSaveMultimicBank() const {
-        return auditMultimic?auditMultimic->saveBank():nullptr;
+    std::unique_ptr<juce::XmlElement> auditSaveMultimicBank(const juce::File* portableRoot=nullptr) const {
+        return auditMultimic?auditMultimic->saveBank(portableRoot):nullptr;
     }
-    bool auditRestoreMultimicBank(const juce::XmlElement& xml,juce::AudioFormatManager& formats,juce::String& error){
+    // Explicit file restoration on the quiescent preparation thread.
+    // The distributed host state and automatic callbacks are unchanged.
+    bool auditRestoreMultimicFile(const juce::File& file,const juce::File& root,
+            juce::AudioFormatManager& formats,juce::String& error){
+        if(!file.existsAsFile()||file.getSize()<1||file.getSize()>4*1024*1024){
+            error="invalid bank manifest file";return false;
+        }
+        auto xml=juce::parseXML(file);
+        if(!xml){error="invalid bank XML";return false;}
+        return auditRestoreMultimicBank(*xml,formats,error,&root);
+    }
+    bool auditRestoreMultimicBank(const juce::XmlElement& xml,juce::AudioFormatManager& formats,juce::String& error,const juce::File* portableRoot=nullptr){
         lb::multimic::BankManifest bank;
-        if(!lb::multimic::loadBankManifest(xml,formats,bank,error))return false;
+        if(!lb::multimic::loadBankManifest(xml,formats,bank,error,portableRoot))return false;
         if(!auditInstallMultimic(bank.takes,bank.routes,formats,bank.expanded,bank.attack,bank.page,bank.budget)){
             error="bank preparation failed";return false;
         }
@@ -2154,6 +2165,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         // PCM, not simply the number of accepted MIDI notes.
         bool distinctRR=false,velocityPCM=false,levelPCM=false,panPCM=false,muteTail=false,soloPCM=false,restoreParams=false;
         bool rampPCM=false,rampRetarget=false,manifestPCM=false,manifestMissing=false,manifestInvalid=false;
+        bool portablePCM=false,hashReject=false,pathReject=false,repeatedRestore=false,fractionalRamp=false;
         {
             const auto controlDir=dir.getChildFile("distinct-control");
             bool ready=controlDir.createDirectory().wasOk();
@@ -2258,6 +2270,77 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 split.set(.75f,1.f,32);
                 rampRetarget=rampRetarget&&std::abs(split.left-.5)<1.e-12&&std::abs(split.right-.625)<1.e-12;
                 split.advance(32);rampRetarget=rampRetarget&&split.left==.75&&split.right==1.&&split.remaining==0;
+                // Portable bank uses byte-exact SHA-256 and explicit new root.
+                // Copy files under a different directory and reopen from XML.
+                const auto relocated=dir.getChildFile("relocated-control");
+                auto portable=p.auditSaveMultimicBank(&controlDir);
+                bool copied=relocated.createDirectory().wasOk();
+                for(const auto& file:controlFiles)copied=file.copyFileTo(relocated.getChildFile(file.getFileName()))&&copied;
+                const auto manifestFile=relocated.getChildFile("bank.xml");
+                if(copied&&portable&&manifestFile.replaceWithText(portable->toString())){
+                    Processor migrated(root.getChildFile("empty-portable-processor"));migrated.prepareToPlay(48000.,128);
+                    juce::String error;
+                    portablePCM=migrated.auditRestoreMultimicFile(manifestFile,relocated,formats,error)&&error.isEmpty();
+                    if(portablePCM){
+                        const auto pcmBytes=migrated.auditMultimic->residentBytes();
+                        audio.setSize(2,128);midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                        migrated.processBlock(audio,midi);portablePCM=equals(.125f,.25f);
+                        repeatedRestore=true;
+                        for(int n=0;n<12&&repeatedRestore;++n){
+                            repeatedRestore=migrated.auditRestoreMultimicFile(manifestFile,relocated,formats,error)&&
+                                migrated.auditMultimic->residentBytes()==pcmBytes;
+                            if(repeatedRestore){
+                                midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,38,static_cast<juce::uint8>(127)),0);
+                                migrated.processBlock(audio,midi);repeatedRestore=equals(.125f,.25f)&&migrated.auditMultimic->underruns()==0;
+                            }
+                        }
+                        auto* prior=migrated.auditMultimic.get();
+                        auto altered=juce::parseXML(portable->toString());
+                        auto* t=altered?altered->getChildByName("Take"):nullptr;
+                        auto* st=t?t->getChildByName("Stem"):nullptr;
+                        if(st){
+                            st->setAttribute("path","../"+st->getStringAttribute("path"));
+                            pathReject=!migrated.auditRestoreMultimicBank(*altered,formats,error,&relocated)&&
+                                error.contains("invalid portable")&&migrated.auditMultimic.get()==prior;
+                        }
+                        // Modify one copied file byte, preserving size. Since
+                        // active readers own their files, alter a separate copy.
+                        const auto tampered=dir.getChildFile("tampered-control");
+                        bool copiedAgain=tampered.createDirectory().wasOk();
+                        for(const auto& file:controlFiles)copiedAgain=file.copyFileTo(tampered.getChildFile(file.getFileName()))&&copiedAgain;
+                        const auto changed=tampered.getChildFile(controlFiles[0].getFileName());
+                        juce::MemoryBlock bytes;
+                        if(copiedAgain&&changed.loadFileAsData(bytes)&&bytes.getSize()>44){
+                            auto* data=static_cast<unsigned char*>(bytes.getData());
+                            data[bytes.getSize()-1]^=1;
+                            if(changed.replaceWithData(bytes.getData(),bytes.getSize())){
+                                hashReject=!migrated.auditRestoreMultimicBank(*portable,formats,error,&tampered)&&
+                                    error.contains("SHA-256 mismatch")&&migrated.auditMultimic.get()==prior;
+                            }
+                        }
+                    }
+                }
+                // Real fractional-rate callback automation across 32/64 frame
+                // blocks: constant PCM makes the expected transition explicit.
+                Processor fractional(root.getChildFile("empty-fractional-control"));fractional.prepareToPlay(96000.,32);
+                if(fractional.auditInstallMultimic(controlIndex.takes,controlRoutes,formats,true)){
+                    fractional.auditMultimic->setSmoothingFrames(64);
+                    juce::AudioBuffer<float> f(2,32);juce::MidiBuffer fm;
+                    fm.addEvent(juce::MidiMessage::noteOn(1,36,static_cast<juce::uint8>(127)),0);fractional.processBlock(f,fm);
+                    auto* parameter=fractional.state.getParameter(id("pan",0));parameter->setValueNotifyingHost(parameter->convertTo0to1(1.f));
+                    fractionalRamp=true;
+                    for(int block=0;block<2;++block){
+                        fractional.processBlock(f,fm);
+                        for(int n=0;n<32;++n){
+                            const float t=static_cast<float>(block*32+n)/64.f;
+                            fractionalRamp=fractionalRamp&&std::abs(f.getSample(0,n)-.375f*(1.f-t))<2.e-6f&&
+                                std::abs(f.getSample(1,n)-.25f)<2.e-6f;
+                        }
+                    }
+                    f.setSize(2,64);fractional.processBlock(f,fm);
+                    fractionalRamp=fractionalRamp&&f.getMagnitude(0,0,64)==0.f&&
+                        std::abs(f.getSample(1,0)-.25f)<2.e-6f&&fractional.auditMultimic->activeVoices()==0;
+                }
                 // Save reference XML, restore independently, compare distinct
                 // RR PCM and require transactional rollback on missing files.
                 auto xml=p.auditSaveMultimicBank();
@@ -2312,6 +2395,11 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(manifestPCM,"multimic state XML bank roundtrip and distinct PCM");
         check(manifestMissing,"multimic state missing file rollback preserves bank and RR cursor");
         check(manifestInvalid,"multimic state invalid schema budget and changed file fingerprint rejected");
+        check(portablePCM,"multimic advanced portable SHA256 manifest relocated PCM");
+        check(hashReject,"multimic advanced same-size content modification rejected transactionally");
+        check(pathReject,"multimic advanced portable path traversal rejected");
+        check(repeatedRestore,"multimic advanced twelve bank reloads exact resident PCM and RR reset");
+        check(fractionalRamp,"multimic advanced fractional callback automation split 32 and 64");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

@@ -14,6 +14,7 @@ class ExperimentalPlayer final {
     PolyStream engine;
     std::array<Layer,128> layers{};
     std::size_t layerCount=0;
+    std::array<int,128> noteHeads{},nextLayer{};
     double rate=0.;
     CacheProfile profile{};
     std::uint64_t accepted=0,unmapped=0,rejected=0;
@@ -23,14 +24,16 @@ class ExperimentalPlayer final {
     BankManifest bankReference;
     std::array<float,128> lastLeft{},lastRight{};
     std::array<bool,128> knownGain{};
-    explicit ExperimentalPlayer(std::uint64_t budget):engine(budget){}
+    explicit ExperimentalPlayer(std::uint64_t budget):engine(budget){noteHeads.fill(-1);nextLayer.fill(-1);}
     bool addMapping(const Take& take,std::size_t index) noexcept {
         Layer* l=nullptr;
         for(std::size_t i=0;i<layerCount;++i)
             if(layers[i].note==take.note&&layers[i].velocity==take.velocity){l=&layers[i];break;}
         if(!l){
             if(layerCount>=layers.size())return false;
-            l=&layers[layerCount++];l->note=take.note;l->velocity=take.velocity;
+            const auto idx=layerCount++;
+            l=&layers[idx];l->note=take.note;l->velocity=take.velocity;
+            nextLayer[idx]=noteHeads[take.note];noteHeads[take.note]=static_cast<int>(idx);
         }
         if(l->count>=l->indices.size())return false;
         std::size_t at=0;
@@ -41,8 +44,9 @@ class ExperimentalPlayer final {
     }
     void noteOn(int note,int velocity) noexcept {
         Layer* low=nullptr;Layer* best=nullptr;
-        for(std::size_t i=0;i<layerCount;++i){
-            auto& l=layers[i];if(l.note!=note||!l.count)continue;
+        if(note<0||note>127||velocity<1||velocity>127){++unmapped;return;}
+        for(int i=noteHeads[static_cast<std::size_t>(note)];i>=0;i=nextLayer[static_cast<std::size_t>(i)]){
+            auto& l=layers[static_cast<std::size_t>(i)];if(!l.count)continue;
             if(!low||l.velocity<low->velocity)low=&l;
             if(l.velocity<=velocity&&(!best||l.velocity>best->velocity))best=&l;
         }
@@ -99,7 +103,7 @@ public:
     struct NoteGain {float left=1.f,right=1.f;};
     using NoteGains=std::array<NoteGain,128>;
     void setSmoothingFrames(int frames) noexcept {smoothingFrames=juce::jlimit(0,19200,frames);}
-    std::unique_ptr<juce::XmlElement> saveBank() const {return saveBankManifest(bankReference);}
+    std::unique_ptr<juce::XmlElement> saveBank(const juce::File* portableRoot=nullptr) const {return saveBankManifest(bankReference,portableRoot);}
     void setNoteGains(const NoteGains& controls) noexcept {
         const int ramp=engine.active()>0?smoothingFrames:0;
         for(std::size_t i=0;i<strikeCount;++i){

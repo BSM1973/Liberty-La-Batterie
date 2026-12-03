@@ -1,5 +1,6 @@
 #pragma once
 #include "MultiMicPoly.h"
+#include <juce_cryptography/juce_cryptography.h>
 
 namespace lb::multimic {
 // Explicit audit-only bank reference manifest. No embedded PCM or host state
@@ -12,10 +13,27 @@ struct BankManifest {
     bool expanded=false;
     std::uint64_t budget=256ull*1024*1024;
 };
-inline std::unique_ptr<juce::XmlElement> saveBankManifest(const BankManifest& bank){
+// Portable v2 deliberately supports a flat bank directory. A relative name
+// never contains separators or drive prefixes; relocation requires an explicit root.
+inline bool portableStemName(const juce::String& name) noexcept {
+    return name.isNotEmpty()&&name!="."&&name!=".."&&
+        !name.containsAnyOf("/\\:")&&name==juce::File::createLegalFileName(name);
+}
+inline juce::String bankContentHash(const juce::File& file){
+    juce::FileInputStream input(file);
+    if(!input.openedOk())return {};
+    const auto size=file.getSize(),modified=file.getLastModificationTime();
+    if(size<1)return {};
+    const auto hash=juce::SHA256(input,size).toHexString();
+    if(input.getStatus().failed()||input.getPosition()!=size||
+        file.getSize()!=size||file.getLastModificationTime()!=modified)return {};
+    return hash;
+}
+inline std::unique_ptr<juce::XmlElement> saveBankManifest(const BankManifest& bank,const juce::File* portableRoot=nullptr){
+    if(portableRoot&&!portableRoot->isDirectory())return {};
     if(!validRoutes(bank.routes)||!planCache(bank.takes,bank.attack,bank.page,bank.budget,bank.expanded).slots)return {};
     auto xml=std::make_unique<juce::XmlElement>("LibertyMultimicBank");
-    xml->setAttribute("version",1);xml->setAttribute("attack",bank.attack);xml->setAttribute("page",bank.page);
+    xml->setAttribute("version",portableRoot?2:1);xml->setAttribute("attack",bank.attack);xml->setAttribute("page",bank.page);
     xml->setAttribute("expanded",bank.expanded?1:0);xml->setAttribute("budget",juce::String(static_cast<juce::int64>(bank.budget)));
     for(std::size_t i=0;i<capacity;++i){
         auto* route=xml->createNewChildElement("Route");route->setAttribute("index",static_cast<int>(i));
@@ -34,15 +52,26 @@ inline std::unique_ptr<juce::XmlElement> saveBankManifest(const BankManifest& ba
             child->setAttribute("role",static_cast<int>(stem.role));child->setAttribute("channels",stem.channels);
             child->setAttribute("rate",stem.rate);child->setAttribute("frames",juce::String(static_cast<juce::int64>(stem.frames)));
             child->setAttribute("origin",juce::String(static_cast<juce::int64>(stem.origin)));
-            child->setAttribute("path",file.getFullPathName());child->setAttribute("bytes",juce::String(file.getSize()));
-            child->setAttribute("modified",juce::String(file.getLastModificationTime().toMilliseconds()));
+            child->setAttribute("bytes",juce::String(file.getSize()));
+            if(portableRoot){
+                const auto name=file.getFileName();
+                if(file.getParentDirectory()!=*portableRoot||!portableStemName(name)||file.isSymbolicLink())return {};
+                const auto hash=bankContentHash(file);
+                if(hash.isEmpty())return {};
+                child->setAttribute("path",name);child->setAttribute("sha256",hash);
+            }else{
+                child->setAttribute("path",file.getFullPathName());
+                child->setAttribute("modified",juce::String(file.getLastModificationTime().toMilliseconds()));
+            }
         }
     }
     return xml;
 }
-inline bool loadBankManifest(const juce::XmlElement& xml,juce::AudioFormatManager& formats,BankManifest& output,juce::String& error){
+inline bool loadBankManifest(const juce::XmlElement& xml,juce::AudioFormatManager& formats,BankManifest& output,juce::String& error,const juce::File* portableRoot=nullptr){
     auto fail=[&](const char* reason){error=reason;return false;};
-    if(!xml.hasTagName("LibertyMultimicBank")||xml.getIntAttribute("version",-1)!=1)return fail("unsupported manifest");
+    const int version=xml.getIntAttribute("version",-1);
+    if(!xml.hasTagName("LibertyMultimicBank")||(version!=1&&version!=2))return fail("unsupported manifest");
+    if(version==2&&(!portableRoot||!portableRoot->isDirectory()))return fail("portable bank root required");
     BankManifest staged;
     staged.attack=xml.getIntAttribute("attack",-1);staged.page=xml.getIntAttribute("page",-1);
     const int expanded=xml.getIntAttribute("expanded",-1);
@@ -77,13 +106,21 @@ inline bool loadBankManifest(const juce::XmlElement& xml,juce::AudioFormatManage
                 frames<1||frames>rate*30.||!child->hasAttribute("origin"))return fail("invalid stem metadata");
             const auto origin=child->getStringAttribute("origin").getLargeIntValue();
             const auto path=child->getStringAttribute("path");
-            if(!juce::File::isAbsolutePath(path))return fail("invalid file path");
-            const juce::File file(path);
+            if(version==1&&!juce::File::isAbsolutePath(path))return fail("invalid file path");
+            if(version==2&&!portableStemName(path))return fail("invalid portable file name");
+            const juce::File file=version==2?portableRoot->getChildFile(path):juce::File(path);
+            if(version==2&&(file.getParentDirectory()!=*portableRoot||file.isSymbolicLink()))return fail("invalid portable file path");
             if(!file.existsAsFile()){error="missing audio file: "+file.getFileName();return false;}
-            if(!child->hasAttribute("bytes")||!child->hasAttribute("modified")||
-                file.getSize()!=child->getStringAttribute("bytes").getLargeIntValue()||
-                file.getLastModificationTime().toMilliseconds()!=child->getStringAttribute("modified").getLargeIntValue())
+            if(!child->hasAttribute("bytes")||file.getSize()!=child->getStringAttribute("bytes").getLargeIntValue())
                 return fail("audio file fingerprint changed");
+            if(version==1){
+                if(!child->hasAttribute("modified")||
+                    file.getLastModificationTime().toMilliseconds()!=child->getStringAttribute("modified").getLargeIntValue())
+                    return fail("audio file fingerprint changed");
+            }else{
+                const auto hash=bankContentHash(file);
+                if(hash.isEmpty()||hash!=child->getStringAttribute("sha256"))return fail("audio SHA-256 mismatch");
+            }
             std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
             if(!reader||reader->numChannels!=static_cast<unsigned>(channels)||reader->sampleRate!=rate||reader->lengthInSamples!=frames)
                 return fail("audio metadata changed");
