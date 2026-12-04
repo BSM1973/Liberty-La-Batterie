@@ -139,6 +139,8 @@ public:
         bool found=false;due=std::numeric_limits<std::uint64_t>::max();
         for(const auto& p:pages)if(p.state.load(std::memory_order_acquire)==requested){
             due=std::min(due,p.deadline.load(std::memory_order_relaxed));found=true;
+            // Deadlines are unsigned. No later slot can outrank zero.
+            if(due==0)return true;
         }
         return found;
     }
