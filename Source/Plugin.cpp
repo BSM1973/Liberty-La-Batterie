@@ -2453,6 +2453,40 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             }
         }
         check(pinnedTail,"multimic performance fully pinned tail repeated playback without new reads");
+        // Compare identical fully resident PCM across callback partitions
+        // and host rates; no timing assumptions or background disk service.
+        bool partitionParity=true;
+        for(double hostRate:{44100.,48000.,96000.,192000.}){
+            auto run=[&](int block,std::array<float,256>& l,std::array<float,256>& r){
+                auto strike=AsyncStrike::open(index.takes[0],routes,formats,702,4,8,64ull*1024*1024,true,12);
+                PolyStream engine;
+                if(!strike||!engine.add(std::move(strike))||!engine.primeInitialPages(1,true)||!engine.start()||
+                    !engine.trigger(0,hostRate,127))return false;
+                for(int at=0;at<256;at+=block)
+                    if(engine.process(l.data()+at,r.data()+at,block,8192)!=block)return false;
+                return engine.underruns()==0&&engine.active()==0&&engine.errors()==0;
+            };
+            std::array<float,256> l{},r{},l2{},r2{};
+            if(index.takes.size()!=1||!run(32,l,r)||!run(64,l2,r2)){partitionParity=false;break;}
+            for(int n=0;n<256;++n)if(std::abs(l[n]-l2[n])>2.e-6f||std::abs(r[n]-r2[n])>2.e-6f)partitionParity=false;
+        }
+        check(partitionParity,"multimic parallel qualification pinned PCM parity 32 64 across four rates");
+        // Exhaustive bounded-window comparison against the previous scalar
+        // definition; includes partial pin ranges and urgent-window precedence.
+        bool windowParity=true;
+        for(int span:{1,8,1024})for(int slots:{6,12})for(int pins=0;pins<=slots;++pins)
+            for(int start=0;start<20;++start)for(int stop=start;stop<24;++stop){
+                const auto first=static_cast<std::int64_t>(start)*span;
+                const auto last=static_cast<std::int64_t>(stop)*span;
+                const auto pinnedFirst=static_cast<std::int64_t>(2)*span;
+                int before=0;
+                for(int n=0;n<pins;++n)if(pinnedFirst+static_cast<std::int64_t>(n)*span<first)++before;
+                const auto limit=first+static_cast<std::int64_t>(std::max(1,slots-before)-1)*span;
+                for(auto urgent:{first,last})
+                    windowParity=windowParity&&boundedFutureLast(first,last,pinnedFirst,pins,slots,span,urgent)==
+                        std::max(urgent,std::min(last,limit));
+            }
+        check(windowParity,"multimic parallel qualification bounded window scalar parity");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

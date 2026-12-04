@@ -1,0 +1,2 @@
+# v0.3.6.21 — Consolidated parallel QA
+All six draft branch workflows green: A 47303389317, B 47303411762, C 47303437893 attempt 2 (first macOS paced legacy diagnostic failed one deadline, unchanged retry), D 47311225123, E 47311250879, F 47311278440. Merge their non-overlapping edits into one main commit; two new assertions (169 expected). Full acoustic and endurance jobs required on combined SHA. No production activation, no mixer, no measured performance claim. Timing gate remains OPEN.
