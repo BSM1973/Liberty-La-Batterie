@@ -2487,6 +2487,32 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                         std::max(urgent,std::min(last,limit));
             }
         check(windowParity,"multimic parallel qualification bounded window scalar parity");
+        bool streamingParity=true;
+        if(index.takes.size()!=1)streamingParity=false;
+        else for(double hostRate:{44100.,48000.,96000.,192000.}){
+            auto strike=AsyncStrike::open(index.takes[0],routes,formats,703,4,8,64ull*1024*1024,true,12);
+            if(!strike){streamingParity=false;break;}
+            for(auto base=strike->firstStreamPage();base>=0&&base<strike->length();base+=strike->pageSpan()){
+                if(!strike->request(strike->generation(),base,0)){streamingParity=false;break;}
+                while(!strike->pageReady(strike->generation(),base)){
+                    if(!strike->serviceShared()){streamingParity=false;break;}
+                }
+                if(!streamingParity)break;
+            }
+            if(!streamingParity)break;
+            const double step=strike->sourceRate()/hostRate;
+            std::array<float,256> left{},right{};
+            std::uint64_t missing=0;
+            const auto rendered=strike->renderFractional(strike->generation(),0,step,left.data(),right.data(),256,1.f,missing);
+            streamingParity=streamingParity&&missing==0&&rendered==static_cast<int>(std::ceil(strike->length()/step));
+            for(int n=0;n<rendered;++n){
+                const double position=n*step;const auto frame=static_cast<std::int64_t>(position);
+                Frame expected{};
+                streamingParity=streamingParity&&strike->frame(strike->generation(),frame,static_cast<float>(position-frame),expected)&&
+                    std::abs(left[n]-expected.left)<2.e-6f&&std::abs(right[n]-expected.right)<2.e-6f;
+            }
+        }
+        check(streamingParity,"multimic parallel qualification fractional kernel against scalar PCM");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

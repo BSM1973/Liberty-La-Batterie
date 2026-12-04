@@ -59,15 +59,17 @@ private:
                        int count,std::int64_t base,int channels) {
         dest.clear();
         if(!reader.read(&dest,0,count,base,true,channels==2))return false;
-        for(int ch=0;ch<channels;++ch)for(int n=0;n<count;++n)
-            if(!std::isfinite(dest.getSample(ch,n)))return false;
+        for(int ch=0;ch<channels;++ch){
+            const auto* samples=dest.getReadPointer(ch);
+            for(int n=0;n<count;++n)if(!std::isfinite(samples[n]))return false;
+        }
         return true;
     }
     bool serviceOneInternal() noexcept {
         int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
         for(int i=0;i<slotCount;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
             const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
-            if(best<0||deadline<due){best=i;due=deadline;}
+            if(best<0||deadline<due){best=i;due=deadline;if(due==0)break;}
         }
         if(best<0)return false;
         auto& p=pages[best];int expected=requested;
@@ -220,6 +222,7 @@ public:
             // Avoid integer division in requiredPage for every output frame.
             const auto limit=base<0?(length()<=attackCount?length():static_cast<std::int64_t>(attackCount-1)):
                 std::min(length(),base+pageSize);
+            const auto lastSource=length()-1;
             std::array<const float*,capacity> l{},r{};
             if(available)for(std::size_t m=0;m<take.count;++m){
                 const auto& pcm=page?page->pcm[m]:attack[m];
@@ -232,7 +235,7 @@ public:
                 const auto x=static_cast<std::int64_t>(position);
                 if(x>=limit)break;
                 if(available){
-                    const auto y=std::min(x+1,length()-1);
+                    const auto y=std::min(x+1,lastSource);
                     const int i=static_cast<int>(x-origin),j=static_cast<int>(y-origin);
                     const float fraction=static_cast<float>(position-x);
                     float ml=0.f,mr=0.f;

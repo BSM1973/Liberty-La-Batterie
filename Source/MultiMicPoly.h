@@ -249,7 +249,8 @@ public:
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
             const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
                 frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
-            future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
+            if(adaptive==frames)future[v]=current[v];
+            else future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
             if(future[v].valid&&lookahead>0){
                 auto& w=future[v];const auto& s=*voices[v].strike;
                 const auto bounded=boundedFutureLast(w.first,w.last,s.firstStreamPage(),
@@ -269,7 +270,7 @@ public:
             }
             return false;
         };
-        for(std::size_t i=0;i<count;++i)if(live(i)&&!fullyPinned[i]&&strikes[i]->firstStreamPage()>=0){
+        for(std::size_t i=0;i<count;++i)if(live(i)&&triggered[i]&&!fullyPinned[i]&&strikes[i]->firstStreamPage()>=0){
             cancelledRequests+=strikes[i]->reclaim([&](std::int64_t base){return protectedPage(i,base,false);});
         }
         for(int pass=0;pass<2;++pass)for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
