@@ -59,8 +59,10 @@ private:
                        int count,std::int64_t base,int channels) {
         dest.clear();
         if(!reader.read(&dest,0,count,base,true,channels==2))return false;
-        for(int ch=0;ch<channels;++ch)for(int n=0;n<count;++n)
-            if(!std::isfinite(dest.getSample(ch,n)))return false;
+        for(int ch=0;ch<channels;++ch){
+            const auto* samples=dest.getReadPointer(ch);
+            for(int n=0;n<count;++n)if(!std::isfinite(samples[n]))return false;
+        }
         return true;
     }
     bool serviceOneInternal() noexcept {
