@@ -78,7 +78,11 @@ private:
                 std::uint64_t candidate=0;
                 if(strikes[i]->nextDeadline(candidate)&&(!best||candidate<due)){best=strikes[i].get();due=candidate;}
             }
-            if(!best||!best->serviceShared())std::this_thread::sleep_for(std::chrono::microseconds(250));
+            // A cancelled request may disappear between the scan and claim.
+            // Rescan immediately after a failed claim; only sleep if the
+            // entire scan found no pending work.
+            if(best){best->serviceShared();}
+            else std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
     }
     static bool range(const Voice& v,int frames,std::int64_t& first,std::int64_t& last) noexcept {
