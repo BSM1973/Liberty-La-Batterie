@@ -67,7 +67,7 @@ private:
         int best=-1;auto due=std::numeric_limits<std::uint64_t>::max();
         for(int i=0;i<slotCount;++i)if(pages[i].state.load(std::memory_order_acquire)==requested){
             const auto deadline=pages[i].deadline.load(std::memory_order_relaxed);
-            if(best<0||deadline<due){best=i;due=deadline;}
+            if(best<0||deadline<due){best=i;due=deadline;if(due==0)break;}
         }
         if(best<0)return false;
         auto& p=pages[best];int expected=requested;
