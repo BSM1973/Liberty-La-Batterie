@@ -2453,6 +2453,22 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             }
         }
         check(pinnedTail,"multimic performance fully pinned tail repeated playback without new reads");
+        // Exhaustive bounded-window comparison against the previous scalar
+        // definition; includes partial pin ranges and urgent-window precedence.
+        bool windowParity=true;
+        for(int span:{1,8,1024})for(int slots:{6,12})for(int pins=0;pins<=slots;++pins)
+            for(int start=0;start<20;++start)for(int stop=start;stop<24;++stop){
+                const auto first=static_cast<std::int64_t>(start)*span;
+                const auto last=static_cast<std::int64_t>(stop)*span;
+                const auto pinnedFirst=static_cast<std::int64_t>(2)*span;
+                int before=0;
+                for(int n=0;n<pins;++n)if(pinnedFirst+static_cast<std::int64_t>(n)*span<first)++before;
+                const auto limit=first+static_cast<std::int64_t>(std::max(1,slots-before)-1)*span;
+                for(auto urgent:{first,last})
+                    windowParity=windowParity&&boundedFutureLast(first,last,pinnedFirst,pins,slots,span,urgent)==
+                        std::max(urgent,std::min(last,limit));
+            }
+        check(windowParity,"multimic parallel qualification bounded window scalar parity");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
