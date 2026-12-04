@@ -214,6 +214,10 @@ public:
                 if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
             const bool available=base<0||page;
             const auto origin=page?base:0;
+            // The next source-frame boundary is invariant within this run.
+            // Avoid integer division in requiredPage for every output frame.
+            const auto limit=base<0?(length()<=attackCount?length():static_cast<std::int64_t>(attackCount-1)):
+                std::min(length(),base+pageSize);
             std::array<const float*,capacity> l{},r{};
             if(available)for(std::size_t m=0;m<take.count;++m){
                 const auto& pcm=page?page->pcm[m]:attack[m];
@@ -224,7 +228,7 @@ public:
                 const double position=static_cast<double>(elapsed+static_cast<std::uint64_t>(done))*step;
                 if(position>=static_cast<double>(length()))return done;
                 const auto x=static_cast<std::int64_t>(position);
-                if(requiredPage(x)!=base)break;
+                if(x>=limit)break;
                 if(available){
                     const auto y=std::min(x+1,length()-1);
                     const int i=static_cast<int>(x-origin),j=static_cast<int>(y-origin);
