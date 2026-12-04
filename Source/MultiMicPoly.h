@@ -249,7 +249,8 @@ public:
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
             const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
                 frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
-            future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
+            if(adaptive==frames)future[v]=current[v];
+            else future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
             if(future[v].valid&&lookahead>0){
                 auto& w=future[v];const auto& s=*voices[v].strike;
                 const auto bounded=boundedFutureLast(w.first,w.last,s.firstStreamPage(),
