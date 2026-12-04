@@ -84,7 +84,7 @@ public:
                 if(!s||!p->engine.add(std::move(s)))return {};
                 p->strikeNotes[p->strikeCount++]=takes[i].take.note;
             }
-            if(p->engine.residentBytes()!=plan.pcmBytes||!p->engine.primeInitialPages(plan.warmPages)||!p->engine.start())return {};
+            if(p->engine.residentBytes()!=plan.pcmBytes||!p->engine.primeInitialPages(plan.warmPages,true)||!p->engine.start())return {};
             return p;
         }catch(...){return {};}
     }

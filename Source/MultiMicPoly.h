@@ -43,6 +43,7 @@ private:
     std::array<Voice,maxVoices> voices{};
     std::array<GainTransition,maxStrikes> outputGains{};
     std::array<int,maxStrikes> primed{};
+    std::array<bool,maxStrikes> fullyPinned{};
     std::array<bool,maxStrikes> triggered{};
     // 0 live, 1 retired by audio owner, 2 reclaimed by disk worker.
     std::array<std::atomic<int>,maxStrikes> retirement{};
@@ -104,14 +105,16 @@ public:
     }
     // Optional bounded, synchronous warmup on the preparation thread,
     // before starting the shared worker. Existing PCM slots are reused.
-    bool primeInitialPages(int pagesToPrime=1) noexcept {
+    bool primeInitialPages(int pagesToPrime=1,bool pinCompleteTail=false) noexcept {
         // Leave at least three slots for actual tail streaming.
         if(running||!count||pagesToPrime<1||pagesToPrime>3)return false;
         for(std::size_t i=0;i<count;++i){
             auto& s=*strikes[i];const auto first=s.firstStreamPage();
             if(first<0)continue;
             int prepared=0;
-            for(int n=0;n<pagesToPrime;++n){
+            const int tailPages=s.streamPageCount();
+            const int warm=pinCompleteTail&&tailPages<=s.cacheSlots()?tailPages:pagesToPrime;
+            for(int n=0;n<warm;++n){
                 const auto base=first+static_cast<std::int64_t>(n)*s.pageSpan();
                 if(base>=s.length())break;
                 if(!s.request(s.generation(),base,0))return false;
@@ -121,6 +124,7 @@ public:
                 ++prepared;
             }
             primed[i]=std::max(primed[i],prepared);
+            fullyPinned[i]=prepared==tailPages;
         }
         return true;
     }
@@ -140,10 +144,10 @@ public:
         std::size_t out=0;
         for(std::size_t i=0;i<count;++i)if(strikes[i]){
             if(out!=i)strikes[out]=std::move(strikes[i]);
-            primed[out]=primed[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];
+            primed[out]=primed[i];fullyPinned[out]=fullyPinned[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];
             retirement[out].store(0,std::memory_order_relaxed);++out;
         }
-        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;retirement[i].store(0,std::memory_order_relaxed);}
+        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;fullyPinned[i]=false;triggered[i]=false;retirement[i].store(0,std::memory_order_relaxed);}
         count=out;
     }
     // Quiescent retirement only: indices are deliberately stable while running.
@@ -156,10 +160,10 @@ public:
                 bytes-=strikes[i]->residentBytes();strikes[i].reset();removed=true;
             }else{
                 if(out!=i)strikes[out]=std::move(strikes[i]);
-                primed[out]=primed[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];++out;
+                primed[out]=primed[i];fullyPinned[out]=fullyPinned[i];triggered[out]=triggered[i];outputGains[out]=outputGains[i];++out;
             }
         }
-        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;triggered[i]=false;}
+        for(std::size_t i=out;i<count;++i){strikes[i].reset();primed[i]=0;fullyPinned[i]=false;triggered[i]=false;}
         count=out;return removed;
     }
     // Single audio-owner call: reject the selected bank and any bank with
@@ -235,7 +239,7 @@ public:
         std::array<int,maxVoices> next;next.fill(-1);
         for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
             // RAM-only strikes have no page horizon, so skip window math.
-            if(voices[v].strike->firstStreamPage()<0)continue;
+            if(fullyPinned[voices[v].index]||voices[v].strike->firstStreamPage()<0)continue;
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
@@ -261,7 +265,7 @@ public:
             }
             return false;
         };
-        for(std::size_t i=0;i<count;++i)if(live(i)&&strikes[i]->firstStreamPage()>=0){
+        for(std::size_t i=0;i<count;++i)if(live(i)&&!fullyPinned[i]&&strikes[i]->firstStreamPage()>=0){
             cancelledRequests+=strikes[i]->reclaim([&](std::int64_t base){return protectedPage(i,base,false);});
         }
         for(int pass=0;pass<2;++pass)for(std::size_t v=0;v<maxVoices;++v)if(voices[v].strike){
@@ -271,9 +275,8 @@ public:
             auto first=w.first;
             if(pass&&current[v].valid)first=std::max(first,current[v].last+s.pageSpan());
             for(int n=0;n<s.cacheSlots()&&first<=w.last;++n,first+=s.pageSpan()){
-                const double position=static_cast<double>(voice.cursor.elapsed)*voice.cursor.step;
-                const auto delay=static_cast<std::uint64_t>(std::max(0.,(static_cast<double>(first)-position)/voice.cursor.step));
-                const auto due=clock+(pass?delay:0);
+                const auto due=pass?clock+static_cast<std::uint64_t>(std::max(0.,
+                    (static_cast<double>(first)-static_cast<double>(voice.cursor.elapsed)*voice.cursor.step)/voice.cursor.step)):clock;
                 using Result=AsyncStrike::RequestResult;
                 auto result=s.tryRequest(voice.cursor.generation,first,due);
                 if(result==Result::full&&pass){

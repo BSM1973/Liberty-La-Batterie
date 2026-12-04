@@ -2431,6 +2431,28 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(fractionalRamp,"multimic advanced fractional callback automation split 32 and 64");
         check(combinedBudget,"multimic final combined replacement PCM budget preserves active RR");
         check(detachReinstall,"multimic final detached bank reinstallation exact single bank budget");
+        // Existing 41-frame fixture: enough slots for the entire tail.
+        // Prepare once, render repeatedly without requesting or evicting PCM.
+        bool pinnedTail=false;
+        if(index.takes.size()==1){
+            auto strike=AsyncStrike::open(index.takes[0],routes,formats,701,4,8,64ull*1024*1024,true,12);
+            if(strike){
+                const auto tail=strike->streamPageCount();
+                PolyStream pinned;
+                pinnedTail=tail>0&&tail<=12&&pinned.add(std::move(strike))&&pinned.primeInitialPages(1,true)&&pinned.start();
+                if(pinnedTail){
+                    const auto reads=pinned.pageReads();
+                    for(int repeat=0;repeat<8&&pinnedTail;++repeat){
+                        std::array<float,128> l{},r{};
+                        pinnedTail=pinned.trigger(0,48000.,127)&&pinned.process(l.data(),r.data(),128,8192)==128&&
+                            pinned.active()==0&&pinned.underruns()==0&&pinned.pageReads()==reads&&
+                            pinned.rejectedPageRequests()==0&&pinned.cancelledPageRequests()==0;
+                    }
+                    pinned.stop();
+                }
+            }
+        }
+        check(pinnedTail,"multimic performance fully pinned tail repeated playback without new reads");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 

@@ -135,7 +135,7 @@ public:
     // External service is exclusive to the one shared disk worker.
     bool usesSharedWorker() const noexcept{return externalWorker;}
     bool nextDeadline(std::uint64_t& due) const noexcept {
-        if(!externalWorker)return false;
+        if(!externalWorker||length()<=attackCount)return false;
         bool found=false;due=std::numeric_limits<std::uint64_t>::max();
         for(const auto& p:pages)if(p.state.load(std::memory_order_acquire)==requested){
             due=std::min(due,p.deadline.load(std::memory_order_relaxed));found=true;
@@ -143,6 +143,12 @@ public:
         return found;
     }
     bool serviceShared() noexcept{return externalWorker&&serviceOneInternal();}
+    // A fully resident tail fits all unique stream pages in existing slots.
+    // Preparation can pin them without expanding the PCM allocation.
+    int streamPageCount() const noexcept {
+        const auto first=firstStreamPage();
+        return first<0?0:static_cast<int>((length()-1-first)/pageSize+1);
+    }
     int pageSpan() const noexcept{return pageSize;}
     int cacheSlots() const noexcept{return slotCount;}
     std::int64_t firstStreamPage() const noexcept {
