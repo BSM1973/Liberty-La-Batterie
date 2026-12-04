@@ -3335,6 +3335,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     if((slots!=6&&slots!=12)||!out.createDirectory().wasOk())return false;
     const int lookahead=slots==12?8192:2048;
     const int warmPages=slots==12?3:2;
+    const int actualWarmPages=slots==12?6:warmPages;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
     constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
@@ -3367,7 +3368,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             auto strike=AsyncStrike::open(item,routes,formats,81,attack,page,64ull*1024*1024,true,slots);
             if(!strike||!engine.add(std::move(strike))){ok=false;break;}
         }
-        ok=ok&&engine.primeInitialPages(warmPages)&&engine.start();
+        ok=ok&&engine.primeInitialPages(actualWarmPages)&&engine.start();
         if(ok){
             const auto warmReads=engine.pageReads();
             const auto memory=engine.residentBytes();
@@ -3428,7 +3429,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
-                " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
+                " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(actualWarmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
                 " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
