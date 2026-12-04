@@ -25,9 +25,9 @@ inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,i
 inline std::int64_t boundedFutureLast(std::int64_t first,std::int64_t last,
         std::int64_t pinnedFirst,int pinnedCount,int slots,int span,std::int64_t immediateLast) noexcept {
     if(first<0||last<first||span<=0||slots<=0)return last;
-    int before=0;
-    for(int n=0;pinnedFirst>=0&&n<pinnedCount;++n)
-        if(pinnedFirst+static_cast<std::int64_t>(n)*span<first)++before;
+    // Count pinned bases strictly before the first requested page in O(1).
+    const int before=pinnedFirst>=0&&pinnedCount>0&&first>pinnedFirst?
+        static_cast<int>(std::min<std::int64_t>(pinnedCount,1+(first-pinnedFirst-1)/span)):0;
     const auto limit=first+static_cast<std::int64_t>(std::max(1,slots-before)-1)*span;
     return std::max(immediateLast,std::min(last,limit));
 }
