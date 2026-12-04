@@ -2453,6 +2453,24 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             }
         }
         check(pinnedTail,"multimic performance fully pinned tail repeated playback without new reads");
+        // Compare identical fully resident PCM across callback partitions
+        // and host rates; no timing assumptions or background disk service.
+        bool partitionParity=true;
+        for(double hostRate:{44100.,48000.,96000.,192000.}){
+            auto run=[&](int block,std::array<float,256>& l,std::array<float,256>& r){
+                auto strike=AsyncStrike::open(index.takes[0],routes,formats,702,4,8,64ull*1024*1024,true,12);
+                PolyStream engine;
+                if(!strike||!engine.add(std::move(strike))||!engine.primeInitialPages(1,true)||!engine.start()||
+                    !engine.trigger(0,hostRate,127))return false;
+                for(int at=0;at<256;at+=block)
+                    if(engine.process(l.data()+at,r.data()+at,block,8192)!=block)return false;
+                return engine.underruns()==0&&engine.active()==0&&engine.errors()==0;
+            };
+            std::array<float,256> l{},r{},l2{},r2{};
+            if(index.takes.size()!=1||!run(32,l,r)||!run(64,l2,r2)){partitionParity=false;break;}
+            for(int n=0;n<256;++n)if(std::abs(l[n]-l2[n])>2.e-6f||std::abs(r[n]-r2[n])>2.e-6f)partitionParity=false;
+        }
+        check(partitionParity,"multimic parallel qualification pinned PCM parity 32 64 across four rates");
         check(dir.deleteRecursively(),"multimic optimization cleanup");
     }
 
