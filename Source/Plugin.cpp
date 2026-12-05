@@ -3362,7 +3362,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     const int lookahead=slots==12?8192:2048;
     const int warmPages=slots==12?3:2;
     const int actualWarmPages=slots==12?4:warmPages;
-    const int actualLookahead=slots==12?16384:lookahead;
+    // Stay within PolyStream's validated 8192-frame bound.
+    const int actualLookahead=slots==12?6144:lookahead;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
     constexpr int length=65536,attack=4096,page=1024,voiceTotal=64;
