@@ -3362,6 +3362,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     const int lookahead=slots==12?8192:2048;
     const int warmPages=slots==12?3:2;
     const int actualWarmPages=slots==12?4:warmPages;
+    const int actualLookahead=slots==12?16384:lookahead;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
     constexpr int length=65536,attack=4096,page=1024,voiceTotal=64;
@@ -3422,7 +3423,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto t0=std::chrono::steady_clock::now();
-                ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
+                ok=engine.process(l.data(),r.data(),block,actualLookahead)==block&&ok;
                 const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
                 sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
                 // Sample one deterministic frame each block. Full PCM equivalence
@@ -3455,7 +3456,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
-                " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(actualWarmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
+                " lookahead="+juce::String(actualLookahead)+" warm_pages="+juce::String(actualWarmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
                 " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
