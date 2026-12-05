@@ -3403,7 +3403,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             ok=ok&&memory==expectedMemory&&memory==plan.pcmBytes;
             const double step=sourceRate/rate;
             const int duration=static_cast<int>(std::ceil(length/step));
-            const int cycle=((duration+3*block+block-1)/block)*block;
+            const int triggerStride=std::max(1,static_cast<int>(rate/(256.0*block)));
+            const int cycle=((duration+(voiceTotal-1)*triggerStride*block+block-1)/block)*block;
             const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds*rate)+cycle-1)/cycle;
             const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
             const auto began=std::chrono::steady_clock::now();
@@ -3418,8 +3419,9 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
                 wakePeak=std::max(wakePeak,wake);if(wake>block/rate*1.e6)++wakeLate;
                 const int local=static_cast<int>(pos%cycle);
-                if(local<4*block)for(int v=0;v<16;++v)
-                    ok=engine.trigger(static_cast<std::size_t>(local/block*16+v),rate,127)&&ok;
+                const int triggerInterval=triggerStride*block;
+                if(local%triggerInterval==0&&local/triggerInterval<voiceTotal)
+                    ok=engine.trigger(static_cast<std::size_t>(local/triggerInterval),rate,127)&&ok;
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto t0=std::chrono::steady_clock::now();
@@ -3431,7 +3433,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 float el=0.f,er=0.f;
                 const int i=local+block/2;
                 for(int v=0;v<64;++v){
-                    const double position=(i-(v/16)*block)*step;
+                    const double position=(i-v*triggerStride*block)*step;
                     if(position<0.||position>=length)continue;
                     const int a=static_cast<int>(position),z=std::min(a+1,length-1);
                     const float fraction=static_cast<float>(position-a);
@@ -3457,6 +3459,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
                 " take_frames="+juce::String(length)+" attack_frames="+juce::String(attack)+" page_frames="+juce::String(page)+
+                " trigger_stride_blocks="+juce::String(triggerStride)+
                 " lookahead="+juce::String(actualLookahead)+" warm_pages="+juce::String(actualWarmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
