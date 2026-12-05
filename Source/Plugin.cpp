@@ -3361,9 +3361,11 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     if((slots!=6&&slots!=12)||!out.createDirectory().wasOk())return false;
     const int lookahead=slots==12?8192:2048;
     const int warmPages=slots==12?3:2;
+    const int actualWarmPages=slots==12?4:warmPages;
+    const int actualLookahead=slots==12?8192:lookahead;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
-    constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
+    constexpr int length=262144,attack=4096,page=1024,voiceTotal=64;
     constexpr double sourceRate=48000.;
     if(rate!=44100.&&rate!=48000.&&rate!=96000.&&rate!=192000.)return false;
     const std::array<const char*,7> roles{{"close1","close2","ohl","ohr","rooml","roomr","aux"}};
@@ -3393,11 +3395,11 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             auto strike=AsyncStrike::open(item,routes,formats,81,attack,page,64ull*1024*1024,true,slots);
             if(!strike||!engine.add(std::move(strike))){ok=false;break;}
         }
-        ok=ok&&engine.primeInitialPages(warmPages)&&engine.start();
+        ok=ok&&engine.primeInitialPages(actualWarmPages)&&engine.start();
         if(ok){
             const auto warmReads=engine.pageReads();
             const auto memory=engine.residentBytes();
-            const auto expectedMemory=448ull*(2049ull+static_cast<std::uint64_t>(slots)*1025ull)*sizeof(float);
+            const auto expectedMemory=448ull*(static_cast<std::uint64_t>(attack+1)+static_cast<std::uint64_t>(slots)*static_cast<std::uint64_t>(page+1))*sizeof(float);
             ok=ok&&memory==expectedMemory&&memory==plan.pcmBytes;
             const double step=sourceRate/rate;
             const int duration=static_cast<int>(std::ceil(length/step));
@@ -3421,7 +3423,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto t0=std::chrono::steady_clock::now();
-                ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
+                ok=engine.process(l.data(),r.data(),block,actualLookahead)==block&&ok;
                 const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
                 sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
                 // Sample one deterministic frame each block. Full PCM equivalence
@@ -3454,7 +3456,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
-                " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
+                " take_frames="+juce::String(length)+" attack_frames="+juce::String(attack)+" page_frames="+juce::String(page)+
+                " lookahead="+juce::String(actualLookahead)+" warm_pages="+juce::String(actualWarmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
                 " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
