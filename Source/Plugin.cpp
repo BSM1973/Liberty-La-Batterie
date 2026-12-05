@@ -3363,7 +3363,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     const int warmPages=slots==12?3:2;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
-    constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
+    constexpr int length=65536,attack=2048,page=1024,voiceTotal=64;
     constexpr double sourceRate=48000.;
     if(rate!=44100.&&rate!=48000.&&rate!=96000.&&rate!=192000.)return false;
     const std::array<const char*,7> roles{{"close1","close2","ohl","ohr","rooml","roomr","aux"}};
