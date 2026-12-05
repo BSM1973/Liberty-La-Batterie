@@ -3360,8 +3360,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     if((seconds!=60&&seconds!=300&&seconds!=600)||(block!=32&&block!=64&&block!=128&&block!=256&&block!=512))return false;
     if((slots!=6&&slots!=12)||!out.createDirectory().wasOk())return false;
     const int lookahead=slots==12?8192:2048;
-    const int warmPages=slots==12?3:2;
-    const int actualWarmPages=slots==12?4:warmPages;
+    const int warmPages=slots==12?4:2;
+    const int actualWarmPages=warmPages;
     const int actualLookahead=slots==12?8192:lookahead;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
