@@ -83,7 +83,7 @@ private:
             // Rescan immediately after a failed claim; only sleep if the
             // entire scan found no pending work.
             if(best){best->serviceShared();}
-            else std::this_thread::sleep_for(std::chrono::microseconds(250));
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
     static bool range(const Voice& v,int frames,std::int64_t& first,std::int64_t& last) noexcept {
