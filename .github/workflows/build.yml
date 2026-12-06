@@ -636,7 +636,7 @@ jobs:
         shell: bash
         run: |
           grep -Eq '^MULTIMIC LONG seconds=.* underrun_voice_frames=0 sampled_pcm_mismatches=0 .*read_errors=0 rejected_page_requests=0 ' multimic-long/multimic-endurance.txt
-          grep -Fxq 'MULTIMIC LONG FUNCTIONAL PASS' multimic-long/multimic-endurance.txt
+          tr -d '\r' < multimic-long/multimic-endurance.txt | grep -Fxq 'MULTIMIC LONG FUNCTIONAL PASS'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
