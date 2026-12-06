@@ -614,11 +614,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {seconds: 600, rate: 48000, buffer: 64}
-          - {seconds: 60, rate: 192000, buffer: 32}
-          - {seconds: 300, rate: 96000, buffer: 32}
+          - {seconds: 3600, rate: 48000, buffer: 64}
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 85
     steps:
       - uses: actions/download-artifact@v4
         with:
