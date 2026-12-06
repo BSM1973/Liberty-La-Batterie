@@ -632,6 +632,11 @@ jobs:
         run: |
           set -o pipefail
           ./audit-runner/LaBatterieVisualAudit --multimic-endurance multimic-long ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee multimic-long.log
+      - name: Require uninterrupted sampled PCM
+        shell: bash
+        run: |
+          grep -Eq '^MULTIMIC LONG seconds=.* underrun_voice_frames=0 sampled_pcm_mismatches=0 .*read_errors=0 rejected_page_requests=0 ' multimic-long/multimic-endurance.txt
+          grep -Fxq 'MULTIMIC LONG FUNCTIONAL PASS' multimic-long/multimic-endurance.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
