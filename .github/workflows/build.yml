@@ -607,7 +607,7 @@ jobs:
           if-no-files-found: warn
 
   qa_long_tail:
-    name: QA long-tail comparison / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }}
+    name: QA Windows long-tail comparison / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }}
     needs: build
     if: github.event_name == 'pull_request'
     strategy:
@@ -617,12 +617,12 @@ jobs:
           - {seconds: 600, rate: 48000, buffer: 64}
           - {seconds: 60, rate: 192000, buffer: 32}
           - {seconds: 300, rate: 96000, buffer: 32}
-    runs-on: macos-15
+    runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: La-Batterie-v0.3.5.14-macOS-ARM64-audit-runner
+          name: La-Batterie-v0.3.5.14-Windows-x64-audit-runner
           path: audit-package
       - name: Restore exact compiled audit executable
         shell: bash
@@ -633,11 +633,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./audit-runner/LaBatterieVisualAudit --multimic-endurance multimic-long ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee multimic-long.log
+          ./audit-runner/LaBatterieVisualAudit.exe --multimic-endurance multimic-long ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee multimic-long.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qa-long-tail-${{ matrix.seconds }}-${{ matrix.rate }}-${{ matrix.buffer }}
+          name: qa-windows-long-tail-${{ matrix.seconds }}-${{ matrix.rate }}-${{ matrix.buffer }}
           path: |
             multimic-long/multimic-endurance.txt
             multimic-long.log
