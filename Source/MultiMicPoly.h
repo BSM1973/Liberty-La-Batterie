@@ -15,7 +15,8 @@ inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,i
             if(!bytes||bytes>budget-total){fits=false;break;}
             total+=bytes;
         }
-        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        // Candidate: four prepared pages for expanded caches with larger pages.
+        if(fits)return {slots,slots==12?(page>=2048?4:3):2,slots==12?8192:2048,total};
         if(slots==6)break;
     }
     return {};
@@ -111,7 +112,9 @@ public:
     // before starting the shared worker. Existing PCM slots are reused.
     bool primeInitialPages(int pagesToPrime=1,bool pinCompleteTail=false) noexcept {
         // Leave at least three slots for actual tail streaming.
-        if(running||!count||pagesToPrime<1||pagesToPrime>3)return false;
+        if(running||!count||pagesToPrime<1||pagesToPrime>6)return false;
+        for(std::size_t i=0;i<count;++i)if(strikes[i]->streamPageCount()>strikes[i]->cacheSlots()&&
+            pagesToPrime>strikes[i]->cacheSlots()-3)return false;
         for(std::size_t i=0;i<count;++i){
             auto& s=*strikes[i];const auto first=s.firstStreamPage();
             if(first<0)continue;
