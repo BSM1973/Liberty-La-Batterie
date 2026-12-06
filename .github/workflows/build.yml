@@ -605,3 +605,42 @@ jobs:
             multimic-long/multimic-endurance.txt
             multimic-long.log
           if-no-files-found: warn
+
+  qa_long_tail:
+    name: QA long-tail comparison / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }}
+    needs: build
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seconds: 3600, rate: 48000, buffer: 64}
+    runs-on: macos-15
+    timeout-minutes: 85
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.14-macOS-ARM64-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Compare long tail
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/LaBatterieVisualAudit --multimic-endurance multimic-long ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee multimic-long.log
+      - name: Require uninterrupted sampled PCM
+        shell: bash
+        run: |
+          grep -Eq '^MULTIMIC LONG seconds=.* underrun_voice_frames=0 sampled_pcm_mismatches=0 .*read_errors=0 rejected_page_requests=0 ' multimic-long/multimic-endurance.txt
+          tr -d '\r' < multimic-long/multimic-endurance.txt | grep -Fxq 'MULTIMIC LONG FUNCTIONAL PASS'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-long-tail-${{ matrix.seconds }}-${{ matrix.rate }}-${{ matrix.buffer }}
+          path: |
+            multimic-long/multimic-endurance.txt
+            multimic-long.log
