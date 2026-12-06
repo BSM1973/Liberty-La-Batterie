@@ -15,7 +15,8 @@ inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,i
             if(!bytes||bytes>budget-total){fits=false;break;}
             total+=bytes;
         }
-        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        // Candidate only: use six warmed pages for the measured 4096-frame expanded profile.
+        if(fits)return {slots,slots==12?(page==4096?6:3):2,slots==12?8192:2048,total};
         if(slots==6)break;
     }
     return {};
