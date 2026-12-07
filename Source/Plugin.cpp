@@ -557,6 +557,23 @@ public:
     double getTailLengthSeconds()const override{return 30;}
     int getNumPrograms()override{return 1;} int getCurrentProgram()override{return 0;} void setCurrentProgram(int)override{} const juce::String getProgramName(int)override{return "Metal Factory";} void changeProgramName(int,const juce::String&)override{}
     bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;
+    // Mix-only snapshots: never replace the bank, MIDI map or editor state.
+    struct MixerPreset {std::array<float,slots> gain{},pan{};std::array<bool,slots> mute{},solo{};float master=0.f;};
+    MixerPreset captureMixerPreset() const noexcept {
+        MixerPreset result;result.master=master->load();
+        for(int i=0;i<slots;++i){result.gain[i]=gain[i]->load();result.pan[i]=pan[i]->load();result.mute[i]=mute[i]->load()>.5f;result.solo[i]=solo[i]->load()>.5f;}
+        return result;
+    }
+    // Message thread only. Validate the entire snapshot before any host notification.
+    bool recallMixerPreset(const MixerPreset& value){
+        auto valid=[](float x,float lo,float hi){return std::isfinite(x)&&x>=lo&&x<=hi;};
+        if(!valid(value.master,-60,6))return false;
+        for(int i=0;i<slots;++i)if(!valid(value.gain[i],-60,6)||!valid(value.pan[i],-1,1))return false;
+        auto set=[&](const juce::String& key,float x){auto* p=state.getParameter(key);p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(x));p->endChangeGesture();};
+        set("master",value.master);
+        for(int i=0;i<slots;++i){set(id("gain",i),value.gain[i]);set(id("pan",i),value.pan[i]);set(id("mute",i),value.mute[i]?1.f:0.f);set(id("solo",i),value.solo[i]?1.f:0.f);}
+        return true;
+    }
     void getStateInformation(juce::MemoryBlock& b)override{
         auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
         {const juce::ScopedLock lock(getCallbackLock());juce::ValueTree edits("BankEdits");edits.setProperty("source",activeSource,nullptr);
@@ -2659,6 +2676,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(silent(audio),"mute stays live with cached coefficients");
         set("mute",1,0.f);set("gain",1,0.f);set("pan",1,0.f);
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
+        const auto initial=p.captureMixerPreset();auto preset=initial;preset.gain[1]=-6.f;preset.pan[1]=1.f;
+        const auto midiBefore=p.midiNote(1);const auto samplesBefore=p.sampleCount();
+        bool presetOK=p.recallMixerPreset(preset);hit(38,127);
+        presetOK=presetOK&&approximatelyEqual(audio.getSample(0,5),0.f)&&approximatelyEqual(audio.getSample(1,5),attenuated);
+        auto invalid=preset;invalid.pan[0]=2.f;invalid.master=-12.f;
+        presetOK=presetOK&&!p.recallMixerPreset(invalid)&&p.captureMixerPreset().master==preset.master;
+        presetOK=presetOK&&p.recallMixerPreset(initial)&&p.midiNote(1)==midiBefore&&p.sampleCount()==samplesBefore;
+        hit(38,127);check(presetOK&&approximatelyEqual(audio.getSample(0,5),.25f),"mixer preset recall PCM invalid rollback bank and MIDI preservation");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
