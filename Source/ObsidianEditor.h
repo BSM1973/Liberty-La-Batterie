@@ -277,6 +277,25 @@ public:
             if(std::abs(p->getValue()-.7f)>.02f){ok=false;report+="FX parameter binding FAIL\n";}
             p->setValueNotifyingHost(before);
         }
+        // Inspect every implemented FX subpage, not just the first default page.
+        for(bool lang:{false,true})for(int width:{1040,1324,1655})for(int mode:{0,1,3}){
+            english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=4;currentFx=mode;refresh();
+            std::vector<juce::Component*> controls;
+            for(auto& c:fx)controls.push_back(&c);
+            if(mode==0){controls.push_back(&eqChannel);controls.push_back(&eqEnable);for(auto& c:eqSliders)controls.push_back(&c);}
+            if(mode==1){controls.push_back(&compChannel);controls.push_back(&compEnable);for(auto& c:compSliders)controls.push_back(&c);}
+            if(mode==3){controls.push_back(&sendChannel);controls.push_back(&reverbMode);controls.push_back(&sendLevel);controls.push_back(&returnLevel);controls.push_back(&feedbackLevel);}
+            for(std::size_t i=0;i<controls.size();++i){
+                auto* c=controls[i];
+                if(!c->isVisible()||!getLocalBounds().contains(c->getBounds())||c->getWidth()<24||c->getHeight()<16){ok=false;report+="MIXER FX geometry failure\n";}
+                for(std::size_t j=0;j<i;++j)if(c->getBounds().intersects(controls[j]->getBounds())){ok=false;report+="MIXER FX overlap\n";}
+            }
+            auto snapshot=createComponentSnapshot(getLocalBounds(),true,1.f);
+            auto stem=juce::String(lang?"EN":"FR")+"-"+juce::String(width)+"-FX-"+juce::String(mode);
+            juce::FileOutputStream out(folder.getChildFile(stem+".png"));juce::PNGImageFormat fmt;
+            if(!out.openedOk()||!snapshot.isValid()||!fmt.writeImageToStream(snapshot,out)){ok=false;report+=stem+" SNAPSHOT ERROR\n";}
+        }
+        report+="18 additional mixer FX subpage snapshots and control overlap checks; existing native PCM audits retained.\n";
         for(int width:{1040,1324,1655}){
             auto requested=juce::Rectangle<int>(getX(),getY(),width,juce::roundToInt(width*double(H)/W));
             setBoundsConstrained(requested);refresh();
