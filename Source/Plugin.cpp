@@ -2852,6 +2852,31 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         apply("compOn",0.f);p.prepareToPlay(48000,64);hit(38,127);
         check(approximatelyEqual(audio.getSample(0,5),.25f),"mixer actual compressor bypass retains dry PCM");
         }
+        {
+            // Offline callback benchmark, not a paced hardware deadline certificate.
+            auto bench=std::make_unique<Processor>(root);bench->setNonRealtime(true);
+            auto change=[&](const juce::String& key,float value){auto* parameter=bench->state.getParameter(key);parameter->setValueNotifyingHost(parameter->convertTo0to1(value));};
+            for(int i=0;i<slots;++i){change(id("eqOn",i),1);change(id("eqGain",i),6);change(id("compOn",i),1);change(id("send",i),.25f);}
+            change("fxReverb",1);
+            bool finite=true;int cases=0;
+            for(double sr:{44100.,48000.,96000.,192000.})for(int block:{32,64,128,256,512}){
+                bench->prepareToPlay(sr,block);
+                juce::AudioBuffer<float> buffer(2,block);juce::MidiBuffer note;note.ensureSize(128);
+                double total=0.,maximum=0.;float peak=0.f;
+                for(int n=0;n<128;++n){
+                    note.clear();note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);
+                    const auto begin=std::chrono::steady_clock::now();bench->processBlock(buffer,note);
+                    const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
+                    total+=us;maximum=std::max(maximum,us);
+                    for(int ch=0;ch<2;++ch)for(int j=0;j<block;++j){const float x=buffer.getSample(ch,j);finite=finite&&std::isfinite(x);peak=std::max(peak,std::abs(x));}
+                }
+                finite=finite&&peak>0.f;
+                const double budget=block*1.e6/sr;
+                report+="MIXER MATRIX rate="+juce::String(sr,0)+" buffer="+juce::String(block)+" callbacks=128 avg_us="+juce::String(total/128.,3)+" max_us="+juce::String(maximum,3)+" budget_us="+juce::String(budget,3)+" mean_budget_pct="+juce::String(100*total/128./budget,3)+" scratch_bytes="+juce::String(static_cast<juce::int64>(sizeof(Processor::MixerScratch)))+" delay_pcm_bytes="+juce::String(static_cast<juce::int64>(bench->mixerDelay.buffer.size()*sizeof(std::array<float,2>)))+" peak="+juce::String(peak,6)+"\n";
+                ++cases;
+            }
+            check(finite&&cases==20,"mixer 20-case all inserts enabled offline PCM and timing metrics");
+        }
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
