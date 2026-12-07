@@ -2852,6 +2852,28 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         apply("compOn",0.f);p.prepareToPlay(48000,64);hit(38,127);
         check(approximatelyEqual(audio.getSample(0,5),.25f),"mixer actual compressor bypass retains dry PCM");
         }
+        {
+            auto change=[&](const juce::String& key,float value){auto* parameter=p.state.getParameter(key);parameter->setValueNotifyingHost(parameter->convertTo0to1(value));};
+            change(id("eqOn",1),1);change(id("eqGain",1),6);
+            change(id("compOn",1),1);change(id("compThreshold",1),-60);change(id("compAttack",1),.1f);
+            change(id("send",1),.5f);change("fxReverb",0);
+            p.prepareToPlay(48000,64);hit(38,127,0);
+            lb::mixer::PeakEq eq;eq.configure(48000,1000,6,1);
+            lb::mixer::Compressor comp;comp.configure(48000,-60,4,.1,100,0);
+            float l=eq.process(0,.25f),r=eq.process(1,.25f);comp.process(l,r);
+            bool combined=std::abs(audio.getSample(0,0)-l)<1e-5f&&std::abs(audio.getSample(1,0)-r)<1e-5f;
+            juce::AudioBuffer<float> tail(2,12000);juce::MidiBuffer empty;
+            p.processBlock(tail,empty);
+            // At 250 ms the short fixture's dry EQ tail has decayed below the comparison tolerance.
+            combined=combined&&std::abs(tail.getSample(0,11936)-l*.5f)<1e-4f;
+            juce::MemoryBlock state;p.getStateInformation(state);
+            auto copy=std::make_unique<Processor>(root);copy->setStateInformation(state.getData(),static_cast<int>(state.getSize()));copy->prepareToPlay(48000,64);
+            juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);copy->processBlock(audio,note);
+            combined=combined&&std::abs(audio.getSample(0,0)-l)<1e-5f&&std::abs(audio.getSample(1,0)-r)<1e-5f;
+            copy->processBlock(tail,empty);combined=combined&&std::abs(tail.getSample(0,11936)-l*.5f)<1e-4f;
+            change(id("eqOn",1),0);change(id("eqGain",1),0);change(id("compOn",1),0);change(id("compThreshold",1),-18);change(id("compAttack",1),10);change(id("send",1),0);p.prepareToPlay(48000,64);
+            check(combined,"mixer consolidated EQ compressor send and state recall PCM");
+        }
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
