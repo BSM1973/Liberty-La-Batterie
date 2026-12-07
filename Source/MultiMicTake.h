@@ -56,6 +56,17 @@ inline bool validRoutes(const Routes& routes) noexcept {
             return false;
     return true;
 }
+// Bleed is adjustable only when the direct and spill signals are separately
+// available and sample aligned. A pre-mixed microphone stem cannot be separated
+// by this kernel; missing isolated bleed is explicitly rejected.
+inline bool combineBleed(Frame direct,Frame spill,bool isolated,float level,Frame& output) noexcept {
+    if(!isolated||!std::isfinite(level)||level<0.f||level>1.f||
+       !std::isfinite(direct.left)||!std::isfinite(direct.right)||
+       !std::isfinite(spill.left)||!std::isfinite(spill.right))return false;
+    Frame next{direct.left+spill.left*level,direct.right+spill.right*level};
+    if(!std::isfinite(next.left)||!std::isfinite(next.right))return false;
+    output=next;return true;
+}
 // Prototype kernel; fixed memory, no locks, no allocation. Caller supplies aligned frames.
 inline Frame mixFrame(const Frames& inputs,const Routes& routes,std::size_t count) noexcept {
     Frame out{};
