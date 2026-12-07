@@ -108,11 +108,11 @@ public:
         bool equal=micMixKnown;
         for(std::size_t i=0;i<controls.size();++i){const auto& a=controls[i];const auto& b=appliedMicMix[i];equal=equal&&a.gain==b.gain&&a.mute==b.mute&&a.solo==b.solo&&a.width==b.width&&a.invert==b.invert;}
         if(equal)return true;
-        if(engine.active()!=0)return false;
+        const int ramp=engine.active()>0?static_cast<int>(std::round(rate*.01)):0;
         std::array<Routes,128> next{};
         for(std::size_t i=0;i<strikeCount;++i)
             if(!makeMicMixRoutes(bankReference.takes[i].take,bankReference.routes,controls,next[i]))return false;
-        for(std::size_t i=0;i<strikeCount;++i)if(!engine.setStrikeRoutes(i,next[i]))return false;
+        for(std::size_t i=0;i<strikeCount;++i)if(!engine.setStrikeRoutes(i,next[i],ramp))return false;
         appliedMicMix=controls;micMixKnown=true;return true;
     }
     struct NoteGain {float left=1.f,right=1.f;};
