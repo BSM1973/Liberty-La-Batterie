@@ -172,7 +172,8 @@ public:
     std::atomic<float>* returnParam=nullptr;std::atomic<float>* feedbackParam=nullptr;
     juce::Reverb mixerReverb;
     std::atomic<float>* reverbParam=nullptr;
-    bool sendStarted=false;
+    bool sendStarted=false,returnModeKnown=false;
+    float reverbMix=0.f;
     void processMixerReturn(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
         std::array<float,slots> sends{};bool enabled=false;
         for(int i=0;i<slots;++i){sends[i]=sendParams[i]->load(std::memory_order_relaxed);enabled|=sends[i]>0.f;}
@@ -180,12 +181,20 @@ public:
         sendStarted=true;
         const float level=returnParam->load(std::memory_order_relaxed),feedback=feedbackParam->load(std::memory_order_relaxed);
         const bool useReverb=reverbParam->load(std::memory_order_relaxed)>.5f;
+        const float target=useReverb?1.f:0.f,step=1.f/static_cast<float>(std::max(1.,rate*.02));
+        if(!returnModeKnown){reverbMix=target;returnModeKnown=true;}
         auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);
         for(int n=0;n<end-begin;++n){
             float left=0.f,right=0.f;
             for(int i=0;i<slots;++i)if(sends[i]>0.f){left+=(*mixerScratch)[i][0][n]*sends[i];right+=(*mixerScratch)[i][1][n]*sends[i];}
-            if(useReverb){mixerReverb.processStereo(&left,&right,1);l[n]+=left*level;r[n]+=right*level;}
-            else {const auto wet=mixerDelay.process(left,right,1.f,feedback,level);l[n]+=wet[0];r[n]+=wet[1];}
+            // Both effect clocks keep running while the shared return is active.
+            // Crossfade the wet paths; the dry signal is never interrupted.
+            const auto wet=mixerDelay.process(left,right,1.f,feedback,level);
+            mixerReverb.processStereo(&left,&right,1);
+            if(reverbMix<target)reverbMix=std::min(target,reverbMix+step);
+            else if(reverbMix>target)reverbMix=std::max(target,reverbMix-step);
+            l[n]+=wet[0]*(1.f-reverbMix)+left*level*reverbMix;
+            r[n]+=wet[1]*(1.f-reverbMix)+right*level*reverbMix;
         }
     }
     float channelPeak(int slot,int ch) const noexcept {
@@ -403,7 +412,7 @@ public:
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
-        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();resetMixerInsert();resetMixerCompressor();mixerDelay.prepare(rate,250.0);mixerReverb.setSampleRate(rate);mixerReverb.reset();juce::Reverb::Parameters reverb;reverb.roomSize=.55f;reverb.damping=.5f;reverb.wetLevel=1.f;reverb.dryLevel=0.f;reverb.width=1.f;mixerReverb.setParameters(reverb);sendStarted=false;
+        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();resetMixerInsert();resetMixerCompressor();mixerDelay.prepare(rate,250.0);mixerReverb.setSampleRate(rate);mixerReverb.reset();juce::Reverb::Parameters reverb;reverb.roomSize=.55f;reverb.damping=.5f;reverb.wetLevel=1.f;reverb.dryLevel=0.f;reverb.width=1.f;mixerReverb.setParameters(reverb);sendStarted=false;returnModeKnown=false;reverbMix=0.f;
     }
     void releaseResources()override{
         resetMixerMasterPeak();resetMixerChannelPeaks();
@@ -2842,6 +2851,15 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         reverbOK=reverbOK&&tail.getMagnitude(0,0,12000)>1e-5f&&tail.getMagnitude(1,0,12000)>1e-5f;
         reverbParam->setValueNotifyingHost(0.f);send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
         check(reverbOK,"mixer actual wet-only reverb return preserves dry attack and produces tail");
+        send->setValueNotifyingHost(.5f);p.prepareToPlay(48000,64);hit(38,127,0);
+        reverbParam->setValueNotifyingHost(1.f);juce::AudioBuffer<float> transition(2,480);
+        p.processBlock(transition,emptyMidi);
+        bool transitionOK=std::abs(p.reverbMix-.5f)<1e-4f;
+        p.processBlock(transition,emptyMidi);transitionOK=transitionOK&&std::abs(p.reverbMix-1.f)<1e-4f;
+        reverbParam->setValueNotifyingHost(0.f);p.processBlock(transition,emptyMidi);
+        transitionOK=transitionOK&&std::abs(p.reverbMix-.5f)<1e-4f;
+        send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
+        check(transitionOK,"mixer wet mode 20ms bidirectional transition");
         }
         {
         p.prepareToPlay(48000,64);
