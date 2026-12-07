@@ -81,6 +81,7 @@ public:
             p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id("mute",i),1},u(names[i])+" Mute",false));
             p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id("solo",i),1},u(names[i])+" Solo",false));
             p.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID{id("note",i),1},u(names[i])+" MIDI Note",0,127,notes[i]));
+            p.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID{id("output",i),2},u(names[i])+" Output",0,16,0));
         }
         return p;
     }
@@ -113,6 +114,20 @@ public:
     using MixerScratch=std::array<std::array<std::array<float,512>,2>,slots>;
     std::unique_ptr<MixerScratch> mixerScratch=std::make_unique<MixerScratch>(); // allocated at construction, not on audio thread
     std::array<std::array<std::atomic<float>,2>,slots> mixerChannelPeaks{};
+    std::array<std::atomic<float>*,slots> outputParams{};
+    void routeMixerOutputs(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
+        if(b.getNumChannels()<getTotalNumOutputChannels()||getTotalNumOutputChannels()<=2)return;
+        for(int i=0;i<slots;++i){
+            const int bus=static_cast<int>(outputParams[i]->load(std::memory_order_relaxed));
+            if(bus<1||bus>=getBusCount(false)||!getBus(false,bus)->isEnabled()||getChannelCountOfBus(false,bus)!=2)continue;
+            auto dest=getBusBuffer(b,false,bus);
+            for(int ch=0;ch<2;++ch){
+                auto* main=b.getWritePointer(ch,begin);auto* out=dest.getWritePointer(ch,begin);
+                const auto& signal=(*mixerScratch)[i][ch];
+                for(int n=0;n<end-begin;++n){main[n]-=signal[n];out[n]+=signal[n];}
+            }
+        }
+    }
     float channelPeak(int slot,int ch) const noexcept {
         return slot>=0&&slot<slots&&ch>=0&&ch<2?mixerChannelPeaks[slot][ch].load(std::memory_order_relaxed):0.f;
     }
@@ -192,11 +207,16 @@ public:
     static juce::File developmentDirectory(){
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
     }
-    explicit Processor(const juce::File& dir=developmentDirectory()):AudioProcessor(BusesProperties().withOutput("Stereo",juce::AudioChannelSet::stereo(),true)),state(*this,nullptr,"LA_BATTERIE",layout()){
+    static BusesProperties mixerBuses(){
+        auto properties=BusesProperties().withOutput("Stereo",juce::AudioChannelSet::stereo(),true);
+        for(int i=1;i<=16;++i)properties=properties.withOutput("Out "+juce::String(i).paddedLeft('0',2),juce::AudioChannelSet::stereo(),false);
+        return properties;
+    }
+    explicit Processor(const juce::File& dir=developmentDirectory()):AudioProcessor(mixerBuses()),state(*this,nullptr,"LA_BATTERIE",layout()){
         master=state.getRawParameterValue("master");
         for(int i=0;i<slots;++i){
             gain[i]=state.getRawParameterValue(id("gain",i)); pan[i]=state.getRawParameterValue(id("pan",i)); mute[i]=state.getRawParameterValue(id("mute",i)); solo[i]=state.getRawParameterValue(id("solo",i));
-            pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));
+            pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));outputParams[i]=state.getRawParameterValue(id("output",i));
         }
         loadSource(dir,false,false);
         streamWorker=std::thread([this]{streamLoop();});
@@ -334,7 +354,11 @@ public:
         auditRemoveMultimic();
 #endif
     }
-    bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
+    bool isBusesLayoutSupported(const BusesLayout& l)const override{
+        if(!l.inputBuses.isEmpty()||l.outputBuses.size()!=17||l.getMainOutputChannelSet()!=juce::AudioChannelSet::stereo())return false;
+        for(int i=1;i<l.outputBuses.size();++i)if(!l.outputBuses[i].isDisabled()&&l.outputBuses[i]!=juce::AudioChannelSet::stereo())return false;
+        return true;
+    }
     void start(int i,float vel){
         lastHit.store(i);
         auto& layers=bank[i];if(layers.empty())return;
@@ -492,6 +516,7 @@ public:
         auditMixed+=mixedFrames;
 #endif
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
+        routeMixerOutputs(b,begin,end);
         const float decay=static_cast<float>(2.0*(end-begin)/rate);
         for(int i=0;i<slots;++i)for(int ch=0;ch<2;++ch){
             const auto peak=juce::FloatVectorOperations::findMinAndMax((*mixerScratch)[i][ch].data(),end-begin);
@@ -2708,6 +2733,16 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
         p.prepareToPlay(48000,64);
         check(p.masterPeak(0)==0.f&&p.masterPeak(1)==0.f&&p.channelPeak(0,0)==0.f,"mixer meters reset on prepare");
+        auto layout=p.getBusesLayout();layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+        bool routeOK=p.getBusCount(false)==17&&p.setBusesLayout(layout);
+        auto* output=p.state.getParameter(id("output",1));output->setValueNotifyingHost(output->convertTo0to1(1.f));
+        p.prepareToPlay(48000,64);
+        juce::AudioBuffer<float> routed(4,64);juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);
+        p.processBlock(routed,note);
+        routeOK=routeOK&&approximatelyEqual(routed.getSample(0,5),0.f)&&approximatelyEqual(routed.getSample(1,5),0.f)&&approximatelyEqual(routed.getSample(2,5),.25f)&&approximatelyEqual(routed.getSample(3,5),.25f);
+        layout.outputBuses.set(1,juce::AudioChannelSet::disabled());routeOK=routeOK&&p.setBusesLayout(layout);p.prepareToPlay(48000,64);
+        hit(38,127);routeOK=routeOK&&approximatelyEqual(audio.getSample(0,5),.25f);output->setValueNotifyingHost(0.f);
+        check(routeOK,"mixer real optional stereo output bus isolation and disabled destination fallback");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
