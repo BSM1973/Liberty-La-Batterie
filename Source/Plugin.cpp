@@ -78,6 +78,7 @@ public:
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"master",1},"Master",juce::NormalisableRange<float>{-60,6,0.1f},0));
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"fxReturn",2},"FX Return",juce::NormalisableRange<float>{0,1,.01f},1));
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"fxFeedback",2},"FX Feedback",juce::NormalisableRange<float>{0,.95f,.01f},0));
+        p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"fxReverb",2},"FX Reverb",false));
         for(int i=0;i<slots;++i){
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("gain",i),1},u(names[i])+" Volume",juce::NormalisableRange<float>{-60,6,0.1f},0));
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("pan",i),1},u(names[i])+" Pan",juce::NormalisableRange<float>{-1,1,0.01f},0));
@@ -120,6 +121,8 @@ public:
     lb::mixer::DelayReturn mixerDelay;
     std::array<std::atomic<float>*,slots> sendParams{};
     std::atomic<float>* returnParam=nullptr;std::atomic<float>* feedbackParam=nullptr;
+    juce::Reverb mixerReverb;
+    std::atomic<float>* reverbParam=nullptr;
     bool sendStarted=false;
     void processMixerReturn(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
         std::array<float,slots> sends{};bool enabled=false;
@@ -127,11 +130,13 @@ public:
         if(!enabled&&!sendStarted)return;
         sendStarted=true;
         const float level=returnParam->load(std::memory_order_relaxed),feedback=feedbackParam->load(std::memory_order_relaxed);
+        const bool useReverb=reverbParam->load(std::memory_order_relaxed)>.5f;
         auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);
         for(int n=0;n<end-begin;++n){
             float left=0.f,right=0.f;
             for(int i=0;i<slots;++i)if(sends[i]>0.f){left+=(*mixerScratch)[i][0][n]*sends[i];right+=(*mixerScratch)[i][1][n]*sends[i];}
-            const auto wet=mixerDelay.process(left,right,1.f,feedback,level);l[n]+=wet[0];r[n]+=wet[1];
+            if(useReverb){mixerReverb.processStereo(&left,&right,1);l[n]+=left*level;r[n]+=right*level;}
+            else {const auto wet=mixerDelay.process(left,right,1.f,feedback,level);l[n]+=wet[0];r[n]+=wet[1];}
         }
     }
     float channelPeak(int slot,int ch) const noexcept {
@@ -214,7 +219,7 @@ public:
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
     }
     explicit Processor(const juce::File& dir=developmentDirectory()):AudioProcessor(BusesProperties().withOutput("Stereo",juce::AudioChannelSet::stereo(),true)),state(*this,nullptr,"LA_BATTERIE",layout()){
-        master=state.getRawParameterValue("master");returnParam=state.getRawParameterValue("fxReturn");feedbackParam=state.getRawParameterValue("fxFeedback");
+        master=state.getRawParameterValue("master");returnParam=state.getRawParameterValue("fxReturn");feedbackParam=state.getRawParameterValue("fxFeedback");reverbParam=state.getRawParameterValue("fxReverb");
         for(int i=0;i<slots;++i){
             gain[i]=state.getRawParameterValue(id("gain",i)); pan[i]=state.getRawParameterValue(id("pan",i)); mute[i]=state.getRawParameterValue(id("mute",i)); solo[i]=state.getRawParameterValue(id("solo",i));
             pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));sendParams[i]=state.getRawParameterValue(id("send",i));
@@ -347,7 +352,7 @@ public:
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
-        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();mixerDelay.prepare(rate,250.0);sendStarted=false;
+        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();mixerDelay.prepare(rate,250.0);mixerReverb.setSampleRate(rate);mixerReverb.reset();juce::Reverb::Parameters reverb;reverb.roomSize=.55f;reverb.damping=.5f;reverb.wetLevel=1.f;reverb.dryLevel=0.f;reverb.width=1.f;mixerReverb.setParameters(reverb);sendStarted=false;
     }
     void releaseResources()override{
         resetMixerMasterPeak();resetMixerChannelPeaks();
@@ -2738,6 +2743,13 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         fxOK=fxOK&&approximatelyEqual(tail.getSample(0,11936),.125f)&&approximatelyEqual(tail.getSample(1,11936),.125f);
         send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
         check(fxOK,"mixer actual post-fader send wet return at 250 ms retains dry signal");
+        auto* reverbParam=p.state.getParameter("fxReverb");reverbParam->setValueNotifyingHost(1.f);send->setValueNotifyingHost(.5f);
+        p.prepareToPlay(48000,64);hit(38,127,0);
+        bool reverbOK=approximatelyEqual(audio.getSample(0,0),.25f);
+        p.processBlock(tail,emptyMidi);
+        reverbOK=reverbOK&&tail.getMagnitude(0,0,12000)>1e-5f&&tail.getMagnitude(1,0,12000)>1e-5f;
+        reverbParam->setValueNotifyingHost(0.f);send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
+        check(reverbOK,"mixer actual wet-only reverb return preserves dry attack and produces tail");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
