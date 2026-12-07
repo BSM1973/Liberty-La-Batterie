@@ -58,7 +58,8 @@ inline bool validRoutes(const Routes& routes) noexcept {
 }
 // Group controls are deliberately separate from note/instrument gains.
 enum class MicGroup : std::uint8_t { close, overhead, room, auxiliary, count };
-struct MicControl {float gain=1.f;bool mute=false,solo=false;};
+struct MicControl {float gain=1.f;bool mute=false,solo=false;float width=1.f;bool invert=false;};
+inline bool stereoControl(const Matrix& input,float width,bool invert,Matrix& output) noexcept;
 using MicMix=std::array<MicControl,4>;
 inline int micGroup(Role role) noexcept {
     switch(role){
@@ -72,7 +73,7 @@ inline int micGroup(Role role) noexcept {
 inline bool makeMicMixRoutes(const Take& take,const Routes& base,const MicMix& controls,Routes& output) noexcept {
     if(validate(take)!=Status::valid||!validRoutes(base))return false;
     bool anySolo=false;
-    for(const auto& c:controls){if(!std::isfinite(c.gain)||c.gain<0.f||c.gain>4.f)return false;anySolo|=c.solo;}
+    for(const auto& c:controls){if(!std::isfinite(c.gain)||c.gain<0.f||c.gain>4.f||!std::isfinite(c.width)||c.width<0.f||c.width>2.f)return false;anySolo|=c.solo;}
     auto result=base;
     for(std::size_t i=0;i<take.count;++i){
         const int group=micGroup(take.stems[i].role);
@@ -80,6 +81,7 @@ inline bool makeMicMixRoutes(const Take& take,const Routes& base,const MicMix& c
         const auto& c=controls[static_cast<std::size_t>(group)];
         const float gain=c.mute||(anySolo&&!c.solo)?0.f:c.gain;
         auto& m=result[i];m.ll*=gain;m.lr*=gain;m.rl*=gain;m.rr*=gain;
+        if(!stereoControl(m,c.width,c.invert,m))return false;
     }
     if(!validRoutes(result))return false;
     output=result;return true;
