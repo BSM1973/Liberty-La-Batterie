@@ -203,6 +203,10 @@ public:
         }
         ++dropped;return false; // no implicit stealing
     }
+    // Quiescent audio owner only. Do not abruptly change an active tail.
+    bool setStrikeRoutes(std::size_t index,const Routes& value) noexcept {
+        return index<count&&live(index)&&active()==0&&strikes[index]->replaceRoutes(value);
+    }
     // Single audio-owner block snapshot, not a per-microphone mixer.
     bool setStrikeGain(std::size_t index,float left,float right,int smoothingFrames=0) noexcept {
         if(index>=count||!live(index)||!std::isfinite(left)||!std::isfinite(right)||left<0.f||right<0.f)return false;

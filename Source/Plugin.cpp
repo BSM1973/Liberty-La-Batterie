@@ -1028,6 +1028,18 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            Routes base{},mixed{};base[0]={1.f,0.f,1.f,0.f};base[1]={1.f,0.f,0.f,0.f};base[2]={0.f,0.f,1.f,0.f};
+            MicMix c{};c[0].gain=.5f;c[1].mute=true;c[2].solo=true;
+            Frames inputs{};inputs[0]={.5f,0.f};inputs[1]={.25f,0.f};inputs[2]={.125f,0.f};
+            bool good=makeMicMixRoutes(take,base,c,mixed);
+            auto out=mixFrame(inputs,mixed,take.count);
+            good=good&&out.left==0.f&&out.right==.125f;
+            c[2].solo=false;good=good&&makeMicMixRoutes(take,base,c,mixed);
+            out=mixFrame(inputs,mixed,take.count);good=good&&out.left==.25f&&out.right==.375f;
+            c[0].gain=-1.f;good=good&&!makeMicMixRoutes(take,base,c,mixed)&&mixed[0].ll==.5f;
+            check(good,"mixer microphone role gain mute solo and invalid rollback");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
@@ -2239,6 +2251,15 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
                 set("mute",1,1.f);hit(38,40);soloPCM=soloPCM&&equals(0.f,0.f);
                 set("solo",1,0.f);set("mute",1,0.f);
+                {
+                    using namespace lb::multimic;
+                    MicMix allMuted{};for(auto& channel:allMuted)channel.mute=true;
+                    bool good=p.auditMultimic->setMicrophoneMix(allMuted);
+                    hit(36,127);good=good&&equals(0.f,0.f);
+                    good=good&&p.auditMultimic->setMicrophoneMix(MicMix{});
+                    hit(36,127);good=good&&equals(.375f,.25f);
+                    check(good,"mixer actual experimental microphone mute and restore");
+                }
                 // Retain original exact hard-mute contract as an explicit
                 // zero-duration test, then qualify the new smoothed mode.
                 p.auditMultimic->setSmoothingFrames(0);
