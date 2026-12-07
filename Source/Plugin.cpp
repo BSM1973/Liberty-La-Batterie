@@ -106,6 +106,20 @@ public:
     }
     std::atomic<std::uint64_t> maxPageReadNs{0},expiredPageCompletions{0},pageReadFailures{0},missQueued{0},missFilling{0},missInvalid{0},missAbsent{0};
     std::atomic<int> workerPriorityResult{-1};
+    // Post-master sample peak envelope, audio writer / UI readers.
+    std::array<std::atomic<float>,2> mixerMasterPeak{};
+    void resetMixerMasterPeak() noexcept {for(auto& x:mixerMasterPeak)x.store(0.f,std::memory_order_relaxed);}
+    void updateMixerMasterPeak(const juce::AudioBuffer<float>& b) noexcept {
+        const float decay=static_cast<float>(2.0*b.getNumSamples()/rate);
+        for(int ch=0;ch<2;++ch){
+            const float peak=ch<b.getNumChannels()&&b.getNumSamples()>0?b.getMagnitude(ch,0,b.getNumSamples()):0.f;
+            const auto prior=mixerMasterPeak[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
+            mixerMasterPeak[static_cast<std::size_t>(ch)].store(std::max(std::isfinite(peak)?peak:0.f,std::max(0.f,prior-decay)),std::memory_order_relaxed);
+        }
+    }
+    float masterPeak(int channel) const noexcept {
+        return channel>=0&&channel<2?mixerMasterPeak[static_cast<std::size_t>(channel)].load(std::memory_order_relaxed):0.f;
+    }
     std::atomic<std::uint64_t> streamUnderruns{0},streamReads{0},streamReadBytes{0},callbackBlocks{0},callbackNanos{0},peakCallbackNanos{0},diskReadNanos{0},residentPcmBytes{0};
     std::atomic<int> streamedSamples{0};
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
@@ -301,9 +315,10 @@ public:
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
-        lastHit.store(-1);nextVoice=0;
+        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();
     }
     void releaseResources()override{
+        resetMixerMasterPeak();
 #if defined(LB_VISUAL_AUDIT)
         auditRemoveMultimic();
 #endif
@@ -507,7 +522,7 @@ public:
             }
             auditMultimic->setNoteGains(controls);
             if(!auditMultimic->process(b,midi))b.clear();
-            b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();return;
+            b.applyGain(juce::Decibels::decibelsToGain(master->load()));updateMixerMasterPeak(b);midi.clear();return;
         }
 #endif
 #if defined(LB_VISUAL_AUDIT)
@@ -524,7 +539,7 @@ public:
 #if defined(LB_VISUAL_AUDIT)
         const auto masterStart=std::chrono::steady_clock::now();
 #endif
-        b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+        b.applyGain(juce::Decibels::decibelsToGain(master->load()));updateMixerMasterPeak(b);midi.clear();
 #if defined(LB_VISUAL_AUDIT)
         const auto bookkeepingStart=std::chrono::steady_clock::now();
 #endif
@@ -2633,6 +2648,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         simultaneous.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);
         p.processBlock(audio,simultaneous);
         check(approximatelyEqual(audio.getSample(0,5),.55f)&&approximatelyEqual(audio.getSample(1,5),.65f),"simultaneous instruments sum");
+        check(approximatelyEqual(p.masterPeak(0),audio.getMagnitude(0,0,64))&&approximatelyEqual(p.masterPeak(1),audio.getMagnitude(1,0,64)),"mixer master stereo peak reflects actual output");
         // Verify parameter edits invalidate cached coefficients and mute/solo stay live.
         auto set=[&](const char* name,int slot,float value){auto* parameter=p.state.getParameter(id(name,slot));parameter->setValueNotifyingHost(parameter->convertTo0to1(value));};
         set("gain",1,-6.f);set("pan",1,1.f);
@@ -2659,6 +2675,8 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(silent(audio),"mute stays live with cached coefficients");
         set("mute",1,0.f);set("gain",1,0.f);set("pan",1,0.f);
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
+        p.prepareToPlay(48000,64);
+        check(p.masterPeak(0)==0.f&&p.masterPeak(1)==0.f,"mixer master meter resets on prepare");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
