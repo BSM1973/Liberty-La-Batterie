@@ -139,14 +139,14 @@ public:
         for(int i=0;i<slots;++i){
             const auto& p=eqParams[i];const bool on=p[0]->load(std::memory_order_relaxed)>.5f;
             const std::array<float,3> settings{std::min(p[1]->load(std::memory_order_relaxed),static_cast<float>(rate*.48)),p[2]->load(std::memory_order_relaxed),p[3]->load(std::memory_order_relaxed)};
-            if(!on||settings[1]==0){if(eqActive[i])channelEq[i].reset();eqActive[i]=false;continue;}
+            if(!on){if(eqActive[i])channelEq[i].reset();eqActive[i]=false;continue;}
+            if(!eqActive[i]&&settings[1]==0)continue;
             if(!eqActive[i]||settings!=eqLast[i]){
                 if(!channelEq[i].configure(rate,settings[0],settings[1],settings[2])){eqActive[i]=false;continue;}
                 eqLast[i]=settings;eqActive[i]=true;
             }
-            for(int ch=0;ch<2;++ch){auto* out=b.getWritePointer(ch,begin);auto& signal=(*mixerScratch)[i][ch];
-                for(int n=0;n<end-begin;++n){const float dry=signal[n];const float wet=channelEq[i].process(ch,dry);out[n]+=wet-dry;signal[n]=wet;}
-            }
+            auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);auto& signal=(*mixerScratch)[i];
+            for(int n=0;n<end-begin;++n){const float x=signal[0][n],y=signal[1][n];const float a=channelEq[i].process(0,x),z=channelEq[i].process(1,y);l[n]+=a-x;r[n]+=z-y;signal[0][n]=a;signal[1][n]=z;}
         }
     }
     std::array<lb::mixer::Compressor,slots> channelComp{};
@@ -1171,6 +1171,16 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            lb::mixer::PeakEq eq;lb::mixer::Compressor comp;
+            bool good=eq.configure(48000,1000,0,1)&&eq.configure(48000,1000,12,1);
+            good=good&&eq.remaining==480&&eq.b0==1.0;
+            for(int n=0;n<480;++n){float l=eq.process(0,.1f),r=eq.process(1,.1f);good=good&&std::isfinite(l)&&l==r;}
+            good=good&&eq.remaining==0&&std::abs(eq.b0-eq.target[0])<1e-12;
+            good=good&&comp.configure(48000,-18,4,10,100,0)&&comp.configure(48000,-30,8,2,200,6)&&comp.remaining==480&&comp.threshold==-18;
+            for(int n=0;n<480;++n){float l=.25f,r=.125f;comp.process(l,r);good=good&&std::isfinite(l)&&r==l*.5f;}
+            check(good&&comp.remaining==0&&std::abs(comp.threshold+30)<1e-12,"mixer EQ and compressor 10ms stereo automation ramps");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
