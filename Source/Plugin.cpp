@@ -1028,6 +1028,15 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            MixerBusFrame out{};MixerBusMask enabled{};enabled[0]=enabled[1]=enabled[16]=true;
+            bool good=routeMixerFrame(out,enabled,0,{.5f,.25f})&&routeMixerFrame(out,enabled,0,{.25f,.125f});
+            good=good&&routeMixerFrame(out,enabled,1,{.125f,-.5f})&&routeMixerFrame(out,enabled,16,{-.25f,.75f});
+            good=good&&out[0].left==.75f&&out[0].right==.375f&&out[1].left==.125f&&out[1].right==-.5f&&out[16].left==-.25f&&out[16].right==.75f;
+            good=good&&!routeMixerFrame(out,enabled,2,{1.f,1.f})&&!routeMixerFrame(out,enabled,-1,{1.f,1.f})&&!routeMixerFrame(out,enabled,17,{1.f,1.f});
+            good=good&&!routeMixerFrame(out,enabled,0,{std::numeric_limits<float>::quiet_NaN(),0.f})&&out[0].left==.75f&&out[2].left==0.f;
+            check(good,"mixer bus accumulation separation disabled invalid routing");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;

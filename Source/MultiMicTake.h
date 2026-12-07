@@ -56,6 +56,20 @@ inline bool validRoutes(const Routes& routes) noexcept {
             return false;
     return true;
 }
+// Stereo master plus 16 independent stereo instrument destinations.
+// Each strip has exactly one destination, preventing unintended double summing.
+// Host layout and disabled-output negotiation must be handled before calling.
+constexpr std::size_t mixerBusCount=17;
+using MixerBusFrame=std::array<Frame,mixerBusCount>;
+using MixerBusMask=std::array<bool,mixerBusCount>;
+inline bool routeMixerFrame(MixerBusFrame& out,const MixerBusMask& enabled,int bus,Frame signal) noexcept {
+    if(bus<0||bus>=static_cast<int>(mixerBusCount)||!enabled[static_cast<std::size_t>(bus)]||
+       !std::isfinite(signal.left)||!std::isfinite(signal.right))return false;
+    auto& dst=out[static_cast<std::size_t>(bus)];
+    const Frame next{dst.left+signal.left,dst.right+signal.right};
+    if(!std::isfinite(next.left)||!std::isfinite(next.right))return false;
+    dst=next;return true;
+}
 // Prototype kernel; fixed memory, no locks, no allocation. Caller supplies aligned frames.
 inline Frame mixFrame(const Frames& inputs,const Routes& routes,std::size_t count) noexcept {
     Frame out{};
