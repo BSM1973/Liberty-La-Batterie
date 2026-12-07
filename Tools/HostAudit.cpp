@@ -399,6 +399,40 @@ int main(int argc,char** argv){
     }
     instance->releaseResources();
     instance.reset();
+    // Exercise the compiled AU/VST3 wrapper, not the internal Processor.
+    {
+        auto routed=manager.createPluginInstance(*descriptions[0],sampleRate,blockSize,error);
+        bool busOK=routed!=nullptr;
+        if(routed){
+            juce::AudioProcessorParameter* output=nullptr;
+            for(auto* param:routed->getParameters())if(param->getName(128)=="Grosse caisse Output"){output=param;break;}
+            busOK=output!=nullptr&&routed->getBusCount(false)==17;
+            if(busOK){
+                auto layout=routed->getBusesLayout();
+                layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+                busOK=routed->setBusesLayout(layout)&&routed->getTotalNumOutputChannels()==4;
+                if(busOK){
+                    routed->setNonRealtime(true);routed->prepareToPlay(sampleRate,blockSize);
+                    output->setValueNotifyingHost(1.f/16.f);
+                    juce::AudioBuffer<float> audio(4,blockSize);audio.clear();
+                    juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),onset);
+                    routed->processBlock(audio,note);
+                    for(int i=0;i<blockSize;++i){
+                        const int age=i-onset;const bool active=age>=0&&age<sampleFrames;
+                        const float l=active?(8192.f+128.f*age)/65536.f:0.f;
+                        const float r=active?-(4096.f+64.f*age)/65536.f:0.f;
+                        busOK=busOK&&std::abs(audio.getSample(0,i))<1e-5f&&std::abs(audio.getSample(1,i))<1e-5f&&
+                            std::abs(audio.getSample(2,i)-l)<1e-5f&&std::abs(audio.getSample(3,i)-r)<1e-5f;
+                    }
+                    routed->releaseResources();
+                    layout.outputBuses.set(1,juce::AudioChannelSet::disabled());
+                    busOK=busOK&&routed->setBusesLayout(layout)&&routed->getTotalNumOutputChannels()==2;
+                    if(routed->getTotalNumOutputChannels()==2){routed->prepareToPlay(sampleRate,blockSize);busOK=busOK&&renderReference(*routed,false);routed->releaseResources();}
+                }
+            }
+        }
+        check(busOK,"real hosted optional output bus, PCM isolation and disabled destination fallback");
+    }
     // Two actual plugin instances load the long bank through the production startup
     // path. The original short RAM fixture remains a distinct fallback.
     const bool streamingFixture=fixture.enableStreaming();
