@@ -204,8 +204,8 @@ public:
         ++dropped;return false; // no implicit stealing
     }
     // Quiescent audio owner only. Do not abruptly change an active tail.
-    bool setStrikeRoutes(std::size_t index,const Routes& value) noexcept {
-        return index<count&&live(index)&&active()==0&&strikes[index]->replaceRoutes(value);
+    bool setStrikeRoutes(std::size_t index,const Routes& value,int ramp=0) noexcept {
+        return index<count&&live(index)&&strikes[index]->replaceRoutes(value,ramp);
     }
     // Single audio-owner block snapshot, not a per-microphone mixer.
     bool setStrikeGain(std::size_t index,float left,float right,int smoothingFrames=0) noexcept {
@@ -325,7 +325,7 @@ public:
             c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
             if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
-        for(std::size_t i=0;i<count;++i)if(outputGains[i].remaining>0)outputGains[i].advance(frames);
+        for(std::size_t i=0;i<count;++i){if(outputGains[i].remaining>0)outputGains[i].advance(frames);if(live(i))strikes[i]->advanceRoutes(frames);}
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
