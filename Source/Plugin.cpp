@@ -134,37 +134,45 @@ public:
     std::array<std::array<std::atomic<float>*,4>,slots> eqParams{};
     std::array<std::array<float,3>,slots> eqLast{};
     std::array<bool,slots> eqActive{};
-    void resetMixerInsert(){for(auto& x:channelEq)x.reset();eqActive.fill(false);}
+    std::array<float,slots> eqWet{};
+    std::array<bool,slots> eqKnown{};
+    void resetMixerInsert(){for(auto& x:channelEq)x.reset();eqActive.fill(false);eqWet.fill(0.f);eqKnown.fill(false);}
     void processMixerInsert(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
         for(int i=0;i<slots;++i){
             const auto& p=eqParams[i];const bool on=p[0]->load(std::memory_order_relaxed)>.5f;
             const std::array<float,3> settings{std::min(p[1]->load(std::memory_order_relaxed),static_cast<float>(rate*.48)),p[2]->load(std::memory_order_relaxed),p[3]->load(std::memory_order_relaxed)};
-            if(!on){if(eqActive[i])channelEq[i].reset();eqActive[i]=false;continue;}
+            const float target=on?1.f:0.f,step=1.f/static_cast<float>(std::max(1.,rate*.01));
+            if(!eqKnown[i]){eqWet[i]=target;eqKnown[i]=true;}
+            if(!on&&eqWet[i]<=0.f){if(eqActive[i])channelEq[i].reset();eqActive[i]=false;continue;}
             if(!eqActive[i]&&settings[1]==0)continue;
-            if(!eqActive[i]||settings!=eqLast[i]){
+            if(on&&(!eqActive[i]||settings!=eqLast[i])){
                 if(!channelEq[i].configure(rate,settings[0],settings[1],settings[2])){eqActive[i]=false;continue;}
                 eqLast[i]=settings;eqActive[i]=true;
             }
             auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);auto& signal=(*mixerScratch)[i];
-            for(int n=0;n<end-begin;++n){const float x=signal[0][n],y=signal[1][n];const float a=channelEq[i].process(0,x),z=channelEq[i].process(1,y);l[n]+=a-x;r[n]+=z-y;signal[0][n]=a;signal[1][n]=z;}
+            for(int n=0;n<end-begin;++n){const float x=signal[0][n],y=signal[1][n];const float a=channelEq[i].process(0,x),z=channelEq[i].process(1,y);auto& mix=eqWet[i];mix=target>mix?std::min(target,mix+step):std::max(target,mix-step);const float dx=(a-x)*mix,dy=(z-y)*mix;l[n]+=dx;r[n]+=dy;signal[0][n]=x+dx;signal[1][n]=y+dy;}
         }
     }
     std::array<lb::mixer::Compressor,slots> channelComp{};
     std::array<std::array<std::atomic<float>*,6>,slots> compParams{};
     std::array<std::array<float,5>,slots> compLast{};
     std::array<bool,slots> compActive{};
-    void resetMixerCompressor(){for(auto& x:channelComp)x.reset();compActive.fill(false);}
+    std::array<float,slots> compWet{};
+    std::array<bool,slots> compKnown{};
+    void resetMixerCompressor(){for(auto& x:channelComp)x.reset();compActive.fill(false);compWet.fill(0.f);compKnown.fill(false);}
     void processMixerCompressor(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
         for(int i=0;i<slots;++i){
             const auto& p=compParams[i];const bool on=p[0]->load(std::memory_order_relaxed)>.5f;
             std::array<float,5> settings{};for(int k=0;k<5;++k)settings[k]=p[k+1]->load(std::memory_order_relaxed);
-            if(!on){if(compActive[i])channelComp[i].reset();compActive[i]=false;continue;}
-            if(!compActive[i]||settings!=compLast[i]){
+            const float target=on?1.f:0.f,step=1.f/static_cast<float>(std::max(1.,rate*.01));
+            if(!compKnown[i]){compWet[i]=target;compKnown[i]=true;}
+            if(!on&&compWet[i]<=0.f){if(compActive[i])channelComp[i].reset();compActive[i]=false;continue;}
+            if(on&&(!compActive[i]||settings!=compLast[i])){
                 if(!channelComp[i].configure(rate,settings[0],settings[1],settings[2],settings[3],settings[4])){compActive[i]=false;continue;}
                 compLast[i]=settings;compActive[i]=true;
             }
             auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);auto& signal=(*mixerScratch)[i];
-            for(int n=0;n<end-begin;++n){float x=signal[0][n],y=signal[1][n];const float dryL=x,dryR=y;channelComp[i].process(x,y);l[n]+=x-dryL;r[n]+=y-dryR;signal[0][n]=x;signal[1][n]=y;}
+            for(int n=0;n<end-begin;++n){float x=signal[0][n],y=signal[1][n];const float dryL=x,dryR=y;channelComp[i].process(x,y);auto& mix=compWet[i];mix=target>mix?std::min(target,mix+step):std::max(target,mix-step);const float dx=(x-dryL)*mix,dy=(y-dryR)*mix;l[n]+=dx;r[n]+=dy;signal[0][n]=dryL+dx;signal[1][n]=dryR+dy;}
         }
     }
     lb::mixer::DelayReturn mixerDelay;
@@ -2934,6 +2942,13 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             copy->processBlock(tail,empty);combined=combined&&std::abs(tail.getSample(0,11936)-l*.5f)<1e-4f;
             change(id("eqOn",1),0);change(id("eqGain",1),0);change(id("compOn",1),0);change(id("compThreshold",1),-18);change(id("compAttack",1),10);change(id("send",1),0);p.prepareToPlay(48000,64);
             check(combined,"mixer consolidated EQ compressor send and state recall PCM");
+            change(id("eqOn",1),1);change(id("eqGain",1),6);change(id("compOn",1),1);p.prepareToPlay(48000,64);hit(38,127,0);
+            change(id("eqOn",1),0);change(id("compOn",1),0);
+            juce::AudioBuffer<float> ramp(2,240);p.processBlock(ramp,empty);
+            bool fade=std::abs(p.eqWet[1]-.5f)<1e-4f&&std::abs(p.compWet[1]-.5f)<1e-4f;
+            p.processBlock(ramp,empty);fade=fade&&p.eqWet[1]<1e-4f&&p.compWet[1]<1e-4f;
+            p.prepareToPlay(48000,64);hit(38,127);
+            check(fade&&approximatelyEqual(audio.getSample(0,5),.25f),"mixer actual 10ms insert bypass fade and dry endpoint");
         }
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
