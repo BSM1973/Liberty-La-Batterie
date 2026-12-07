@@ -3479,6 +3479,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " worker_qos_result="+juce::String(engine.workerQosResult())+
                 " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
             engine.stop();
         }
