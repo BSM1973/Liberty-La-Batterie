@@ -2659,6 +2659,21 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(silent(audio),"mute stays live with cached coefficients");
         set("mute",1,0.f);set("gain",1,0.f);set("pan",1,0.f);
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
+        // Verify existing stable parameter IDs and real PCM after host-driven state recall.
+        bool automationOK=true;
+        for(int i=0;i<slots;++i)for(const auto* key:{"gain","pan","mute","solo","note"})
+            automationOK=automationOK&&p.state.getParameter(id(key,i))!=nullptr;
+        auto* masterParam=p.state.getParameter("master");
+        masterParam->beginChangeGesture();masterParam->setValueNotifyingHost(masterParam->convertTo0to1(-6.f));masterParam->endChangeGesture();
+        set("gain",1,-6.f);set("pan",1,1.f);
+        juce::MemoryBlock mixState;p.getStateInformation(mixState);
+        auto recalled=std::make_unique<Processor>(root);recalled->setStateInformation(mixState.getData(),static_cast<int>(mixState.getSize()));recalled->prepareToPlay(48000,64);
+        juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);
+        recalled->processBlock(audio,note);
+        const float expect=.25f*juce::Decibels::decibelsToGain(-12.f);
+        automationOK=automationOK&&approximatelyEqual(audio.getSample(0,5),0.f)&&approximatelyEqual(audio.getSample(1,5),expect)&&recalled->midiNote(1)==p.midiNote(1);
+        check(automationOK,"mixer stable parameter IDs host gestures and state roundtrip PCM");
+        masterParam->setValueNotifyingHost(masterParam->convertTo0to1(0.f));set("gain",1,0.f);set("pan",1,0.f);
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
