@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
+#include "Mixer0408.h"
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
 #include "MultiMicStream.h"
@@ -1028,6 +1029,17 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            lb::mixer::PeakEq eq;
+            bool good=eq.configure(48000,1000,0,1)&&eq.process(0,.25f)==.25f;
+            good=good&&eq.configure(48000,1000,6,1);
+            double in=0,outEnergy=0;
+            for(int n=0;n<4800;++n){float x=.1f*std::sin(6.283185307179586*n/48.);float y=eq.process(0,x);good=good&&std::isfinite(y)&&eq.process(1,0)==0.f;if(n>=2400){in+=x*x;outEnergy+=y*y;}}
+            good=good&&std::abs(10*std::log10(outEnergy/in)-6)<.05&&!eq.configure(48000,25000,6,1);
+            eq.reset();good=good&&eq.configure(48000,1000,-6,1);
+            in=outEnergy=0;for(int n=0;n<4800;++n){float x=.1f*std::sin(6.283185307179586*n/48.);float y=eq.process(0,x);if(n>=2400){in+=x*x;outEnergy+=y*y;}}
+            check(good&&std::abs(10*std::log10(outEnergy/in)+6)<.05,"mixer EQ centre boost cut unity channel isolation invalid frequency");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
