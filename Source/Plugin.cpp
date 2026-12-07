@@ -2307,7 +2307,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                     hit(36,127);good=good&&equals(0.f,0.f);
                     good=good&&p.auditMultimic->setMicrophoneMix(MicMix{});
                     hit(36,127);good=good&&equals(.375f,.25f);
-                    check(good,"mixer actual experimental microphone mute and restore");
+                    MicMix inverted{};for(auto& channel:inverted)channel.invert=true;
+                    good=good&&p.auditMultimic->setMicrophoneMix(inverted);
+                    hit(36,127);good=good&&equals(-.375f,-.25f);
+                    MicMix mono{};for(auto& channel:mono)channel.width=0.f;
+                    good=good&&p.auditMultimic->setMicrophoneMix(mono);
+                    hit(36,127);good=good&&equals(.3125f,.3125f);
+                    good=good&&p.auditMultimic->setMicrophoneMix(MicMix{});
+                    check(good,"mixer actual experimental microphone mute polarity width and restore");
                 }
                 // Retain original exact hard-mute contract as an explicit
                 // zero-duration test, then qualify the new smoothed mode.
