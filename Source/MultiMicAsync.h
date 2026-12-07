@@ -43,7 +43,13 @@ private:
         std::array<juce::AudioBuffer<float>,capacity> pcm;
     };
     Take take{};
-    Routes routes{};
+    Routes routes{},routeTarget{};
+    int routeRemaining=0;
+    Matrix routeAt(std::size_t i,int offset) const noexcept {
+        const auto& from=routes[i];if(routeRemaining<=0)return from;
+        const auto& to=routeTarget[i];const float f=std::min(1.f,static_cast<float>(std::max(0,offset))/routeRemaining);
+        return {from.ll+(to.ll-from.ll)*f,from.lr+(to.lr-from.lr)*f,from.rl+(to.rl-from.rl)*f,from.rr+(to.rr-from.rr)*f};
+    }
     std::array<std::unique_ptr<juce::AudioFormatReader>,capacity> readers;
     std::array<juce::AudioBuffer<float>,capacity> attack;
     std::vector<Page> pages; // allocated once, before publication; never resized
@@ -137,7 +143,16 @@ public:
     // External service is exclusive to the one shared disk worker.
     bool usesSharedWorker() const noexcept{return externalWorker;}
     // Audio owner only, with no active voices; disk worker never reads routes.
-    bool replaceRoutes(const Routes& value) noexcept {if(!validRoutes(value))return false;routes=value;return true;}
+    bool replaceRoutes(const Routes& value,int frames=0) noexcept {
+        if(!validRoutes(value)||frames<0||frames>19200)return false;
+        routeTarget=value;routeRemaining=frames;if(frames==0)routes=value;return true;
+    }
+    void advanceRoutes(int frames) noexcept {
+        if(routeRemaining<=0||frames<=0)return;
+        if(frames>=routeRemaining){routes=routeTarget;routeRemaining=0;return;}
+        for(std::size_t i=0;i<capacity;++i)routes[i]=routeAt(i,frames);
+        routeRemaining-=frames;
+    }
     bool nextDeadline(std::uint64_t& due) const noexcept {
         if(!externalWorker||length()<=attackCount)return false;
         bool found=false;due=std::numeric_limits<std::uint64_t>::max();
@@ -192,7 +207,7 @@ public:
                 float ml=0.f,mr=0.f;
                 for(std::size_t m=0;m<take.count;++m){
                     const float x=l[m][n],y=r[m]?r[m][n]:0.f;
-                    const auto& matrix=routes[m];
+                    const auto matrix=routeAt(m,done+n);
                     ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
                 }
                 if(ramp){
@@ -245,7 +260,7 @@ public:
                         const float a=l[m][i],b=r[m]?r[m][i]:0.f;
                         const float xl=a+(l[m][j]-a)*fraction;
                         const float xr=r[m]?b+(r[m][j]-b)*fraction:0.f;
-                        const auto& route=routes[m];
+                        const auto route=routeAt(m,done);
                         ml+=xl*route.ll+xr*route.lr;mr+=xl*route.rl+xr*route.rr;
                     }
                     if(ramp){
