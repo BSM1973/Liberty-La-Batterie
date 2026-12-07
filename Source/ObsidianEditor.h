@@ -135,6 +135,13 @@ public:
         }
         setup(master,juce::Slider::RotaryHorizontalVerticalDrag);masterAttach=std::make_unique<SA>(proc.state,"master",master);
         setup(bus,juce::Slider::LinearVertical);busAttach=std::make_unique<SA>(proc.state,"master",bus);
+        addChildComponent(eqChannel);
+        for(int i=0;i<slots;++i)eqChannel.addItem(display(i),i+1);
+        eqChannel.setSelectedId(1,juce::dontSendNotification);
+        eqChannel.onChange=[this]{eqSelected=juce::jlimit(0,slots-1,eqChannel.getSelectedId()-1);bindeqControls();repaint();};
+        button(eqEnable,"",[]{});eqEnable.setClickingTogglesState(true);
+        for(auto& control:eqSliders)setup(control,juce::Slider::RotaryHorizontalVerticalDrag);
+        bindeqControls();
         setup(velocity,juce::Slider::LinearHorizontal);velocity.setRange(1,127,1);velocity.setValue(100);velocity.setTextBoxStyle(juce::Slider::TextBoxRight,false,48,20);
         for(int i=0;i<8;++i){setup(demo[i],juce::Slider::RotaryHorizontalVerticalDrag);demo[i].setRange(0,100,1);demo[i].setEnabled(false);}
         for(int i=0;i<4;++i){button(grooves[i],grooveNames[i],[this,i]{currentGroove=i;refresh();});button(fx[i],"",[this,i]{currentFx=i;refresh();});}
@@ -212,6 +219,17 @@ public:
         }
         }
         report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
+        for(bool lang:{false,true})for(int width:widths){
+            english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=4;currentFx=0;refresh();
+            for(auto* c:std::array<juce::Component*,2>{&eqChannel,&eqEnable})if(!c->isVisible()||!getLocalBounds().contains(c->getBounds())){ok=false;report+="FX control geometry FAIL\n";}
+            for(auto& control:eqSliders)if(!control.isVisible()||!getLocalBounds().contains(control.getBounds())){ok=false;report+="FX slider geometry FAIL\n";}
+            eqChannel.setSelectedId(2,juce::sendNotificationSync);
+            if(eqSelected!=1){ok=false;report+="FX channel selection FAIL\n";}
+            auto* p=proc.state.getParameter(id("eqFreq",1));const float before=p->getValue();
+            eqSliders[0].setValue(p->convertFrom0to1(.7f),juce::sendNotificationSync);
+            if(std::abs(p->getValue()-.7f)>.02f){ok=false;report+="FX parameter binding FAIL\n";}
+            p->setValueNotifyingHost(before);
+        }
         for(int width:{1040,1324,1655}){
             auto requested=juce::Rectangle<int>(getX(),getY(),width,juce::roundToInt(width*double(H)/W));
             setBoundsConstrained(requested);refresh();
@@ -285,6 +303,19 @@ private:
     std::array<juce::Slider,16> faders,pans;std::array<std::unique_ptr<SA>,16> ga,pa;std::array<std::unique_ptr<BA>,16> ma,sa;
     juce::Slider master,bus,velocity,midiMap,layerMin;int layerIndex=0,lastImportState=-2,lastLayerSlot=-1;std::array<juce::Slider,8> demo;std::unique_ptr<SA> masterAttach,busAttach;
     juce::TextButton explore,markers,library,openEdit,audition,bankButton,previous,next,loadArt,importZip,importFolder,importSfz,layerPrev,layerNext,rrRotate,settings,addSection,removeSection,leftSection,rightSection;
+    juce::ComboBox eqChannel;
+    juce::TextButton eqEnable;
+    std::array<juce::Slider,3> eqSliders;
+    std::array<std::unique_ptr<SA>,3> eqAttachments;
+    std::unique_ptr<BA> eqEnableAttachment;
+    int eqSelected=0;
+    void bindeqControls(){
+        eqEnableAttachment.reset();
+        for(auto& a:eqAttachments)a.reset();
+        const char* keys[]={"eqFreq","eqGain","eqQ"};
+        for(int k=0;k<3;++k)eqAttachments[k]=std::make_unique<SA>(proc.state,id(keys[k],eqSelected),eqSliders[k]);
+        eqEnableAttachment=std::make_unique<BA>(proc.state,id("eqOn",eqSelected),eqEnable);
+    }
     juce::ComboBox language;std::array<juce::TextButton,4> grooves,fx;std::array<juce::TextButton,80> steps;std::array<juce::TextButton,12> sections;
     std::array<std::array<bool,80>,4> pattern{};std::vector<int> song;
     const std::array<juce::String,4> grooveNames{"Iron Relay","Foundry Pulse","Fracture Grid","Terminal Fill"};
@@ -383,7 +414,17 @@ private:
         }
         text(g,tr("Crêtes stéréo dBFS après faders — instruments et MASTER.","Post-fader stereo sample peaks in dBFS — instruments and MASTER."),60,850,1250,22,12,muted);
     }
-    void paintFx(juce::Graphics& g){box(g,40,258,282,622);box(g,336,258,931,622);box(g,1282,258,330,622);
+    void paintFx(juce::Graphics& g){
+        if(currentFx==0){
+            box(g,40,258,282,622);box(g,336,258,1276,622);
+            text(g,tr("Inserts par instrument","Instrument inserts"),58,268,248,35,17,ink,true);
+            text(g,fxName(currentFx)+" / "+display(eqSelected),360,276,900,42,26,ink,true);
+            const char* fr[]={"Fréquence (Hz)","Gain (dB)","Facteur Q"};const char* en[]={"Frequency (Hz)","Gain (dB)","Q factor"};
+            for(int i=0;i<3;++i){int x=360+i*240;box(g,x,420,220,300,bg);text(g,tr(fr[i],en[i]),x+8,430,204,36,17,ink,true,juce::Justification::centred);}
+            text(g,tr("Traitement réel par canal — après fader","Actual per-channel post-fader processing"),360,775,1180,36,17,muted);
+            return;
+        }
+box(g,40,258,282,622);box(g,336,258,931,622);box(g,1282,258,330,622);
         text(g,tr("Chaîne d’inserts","Insert chain"),58,268,248,29,17,ink,true);text(g,tr("BUS BATTERIE","DRUM BUS"),58,321,248,25,12,muted);text(g,tr("SORTIE STÉRÉO","STEREO OUT"),58,596,248,25,12,muted);
         text(g,tr("Réponse en fréquence","Frequency response"),354,268,890,30,18,ink,true);box(g,351,366,902,471,bg);for(int i=0;i<7;++i)line(g,404+i*137.5f,450,404+i*137.5f,735);for(int i=0;i<5;++i)line(g,404,450+i*71.25f,1229,450+i*71.25f);
         const char* freq[]={"20 Hz","63","200","630","2 kHz","6.3 kHz","20 kHz"};
@@ -429,7 +470,15 @@ private:
         if(page==2){for(int i=0;i<16;++i)show(pads[i],49,310+i*34,220,30);for(int i=0;i<4;++i)show(demo[i],370+i*240,596,90,75);for(int i=0;i<3;++i)show(demo[i+4],433+i*320,766,90,78);
             faders[selected].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(faders[selected],1350,398,95,72);pans[selected].setSliderStyle(juce::Slider::LinearHorizontal);show(pans[selected],1338,550,245,36);show(mutes[selected],1338,685,117,36);show(solos[selected],1465,685,117,36);}
         if(page==3){setButton(bankButton,bank?"01 - 08":"09 - 16");show(bankButton,1460,268,138,30);for(int j=0;j<8;++j){int i=j+bank*8,x=51+j*174;pans[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(pans[i],x+48,366,70,48);show(mutes[i],x+9,446,70,26);show(solos[i],x+84,446,70,26);faders[i].setSliderStyle(juce::Slider::LinearVertical);show(faders[i],x+13,487,65,317);}show(bus,1455,487,100,317);}
-        if(page==4){for(int i=0;i<4;++i){setButton(fx[i],fxName(i),currentFx==i);show(fx[i],58,358+i*57,248,49);}}
+        if(page==4){for(int i=0;i<4;++i){setButton(fx[i],fxName(i),currentFx==i);show(fx[i],58,358+i*57,248,49);}
+            if(currentFx==0){
+                eqChannel.clear(juce::dontSendNotification);
+                for(int i=0;i<slots;++i)eqChannel.addItem(display(i),i+1);
+                eqChannel.setSelectedId(eqSelected+1,juce::dontSendNotification);
+                show(eqChannel,360,338,330,43);setButton(eqEnable,tr("ACTIVER","ENABLE"));show(eqEnable,714,338,200,43);
+                for(int i=0;i<3;++i)show(eqSliders[i],384+i*240,485,172,196);
+            }
+        }
         if(page==5){for(int i=0;i<4;++i){setButton(grooves[i],grooveNames[i],currentGroove==i);show(grooves[i],53,416+i*62,254,54);}for(int i=0;i<80;++i){steps[i].getProperties().set("stepActive",pattern[currentGroove][i]);setButton(steps[i],"",pattern[currentGroove][i]);show(steps[i],482+(i%16)*51,385+(i/16)*64,47,57);}setButton(addSection,tr("Ajouter au morceau","Add to song"),true);show(addSection,1345,806,248,40);}
         if(page==6){int start=1;for(int i=0;i<(int)song.size();++i){auto n=song[i];setButton(sections[i],juce::String(i+1).paddedLeft('0',2)+"   "+grooveNames[n]+"     |     "+juce::String(start).paddedLeft('0',2)+"     /     "+juce::String(bars[n]).paddedLeft('0',2),i==section);show(sections[i],58,544+i*23,1145,21);start+=bars[n];}setButton(leftSection,"<");setButton(rightSection,">");setButton(removeSection,tr("Supprimer","Remove"));show(leftSection,1257,536,100,35);show(rightSection,1365,536,100,35);show(removeSection,1473,536,118,35);setButton(addSection,tr("Ajouter la section","Add section"),true);show(addSection,1257,806,334,40);}
         if(page==7){for(int i=0;i<16;++i)show(pads[i],58+(i%4)*289,354+(i/4)*119,280,110);show(velocity,1257,546,330,36);
