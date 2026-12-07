@@ -732,6 +732,45 @@ public:
         if(index==2){preset.gain[0]=-4.f;preset.gain[1]=-3.f;preset.gain[2]=-4.f;for(int i=3;i<8;++i)preset.gain[i]=-2.f;preset.master=-3.f;}
         fillPresetDSP(preset,true);return recallMixerPreset(preset);
     }
+    // Four user slots are session-local and serialized with the existing APVTS state.
+    bool hasUserMix(int index) const{
+        if(index<0||index>=4)return false;
+        auto list=state.state.getChildWithName("MixerUserPresets");
+        return list.isValid()&&list.getChildWithName("Slot"+juce::String(index)).isValid();
+    }
+    bool saveUserMix(int index){
+        if(index<0||index>=4)return false;
+        auto list=state.state.getOrCreateChildWithName("MixerUserPresets",nullptr);
+        auto slot=list.getOrCreateChildWithName("Slot"+juce::String(index),nullptr);
+        auto value=captureMixerPreset();slot.setProperty("master",value.master,nullptr);slot.setProperty("dspSchema",1,nullptr);
+        for(int i=0;i<slots;++i)for(int k=0;k<dspPresetKeys;++k)slot.setProperty(id(dspPresetKey(k),i),value.dsp[i][k],nullptr);
+        for(int k=0;k<3;++k)slot.setProperty(returnPresetKey(k),value.returns[k],nullptr);
+        for(int i=0;i<slots;++i){
+            slot.setProperty(id("gain",i),value.gain[i],nullptr);slot.setProperty(id("pan",i),value.pan[i],nullptr);
+            slot.setProperty(id("mute",i),value.mute[i],nullptr);slot.setProperty(id("solo",i),value.solo[i],nullptr);
+        }
+        return true;
+    }
+    bool recallUserMix(int index){
+        if(!hasUserMix(index))return false;
+        auto slot=state.state.getChildWithName("MixerUserPresets").getChildWithName("Slot"+juce::String(index));
+        if(!slot.hasProperty("master"))return false;
+        MixerPreset value{};value.master=static_cast<float>(slot.getProperty("master"));
+        for(int i=0;i<slots;++i){
+            for(const auto* key:{"gain","pan","mute","solo"})if(!slot.hasProperty(id(key,i)))return false;
+            value.gain[i]=static_cast<float>(slot.getProperty(id("gain",i)));
+            value.pan[i]=static_cast<float>(slot.getProperty(id("pan",i)));
+            value.mute[i]=static_cast<bool>(slot.getProperty(id("mute",i)));
+            value.solo[i]=static_cast<bool>(slot.getProperty(id("solo",i)));
+        }
+        if(slot.hasProperty("dspSchema")){
+            if(static_cast<int>(slot.getProperty("dspSchema"))!=1)return false;
+            value.includesDSP=true;
+            for(int i=0;i<slots;++i)for(int k=0;k<dspPresetKeys;++k){auto key=id(dspPresetKey(k),i);if(!slot.hasProperty(key))return false;value.dsp[i][k]=static_cast<float>(slot.getProperty(key));}
+            for(int k=0;k<3;++k){auto key=returnPresetKey(k);if(!slot.hasProperty(key))return false;value.returns[k]=static_cast<float>(slot.getProperty(key));}
+        } // old level-only slots retain the current DSP settings
+        return recallMixerPreset(value);
+    }
     void getStateInformation(juce::MemoryBlock& b)override{
         auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
         {const juce::ScopedLock lock(getCallbackLock());juce::ValueTree edits("BankEdits");edits.setProperty("source",activeSource,nullptr);
@@ -2865,6 +2904,13 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             good=good&&!p.recallMixerPreset(invalid)&&p.captureMixerPreset().master==captured.master;
             good=good&&p.recallMixerPreset(initial);
             check(good,"mixer complete implemented insert and return preset snapshot recall and validation");
+            eq->setValueNotifyingHost(1.f);send->setValueNotifyingHost(.5f);reverb->setValueNotifyingHost(1.f);
+            bool slotOK=p.saveUserMix(0)&&p.recallFactoryMix(0)&&p.recallUserMix(0)&&eq->getValue()==1.f&&std::abs(send->getValue()-.5f)<.011f&&reverb->getValue()==1.f;
+            juce::MemoryBlock project;p.getStateInformation(project);auto restored=std::make_unique<Processor>(root);restored->setStateInformation(project.getData(),static_cast<int>(project.getSize()));
+            slotOK=slotOK&&restored->recallFactoryMix(0)&&restored->recallUserMix(0)&&restored->state.getParameter(id("eqOn",1))->getValue()==1.f&&restored->state.getParameter("fxReverb")->getValue()==1.f;
+            auto list=p.state.state.getChildWithName("MixerUserPresets");auto slot=list.getChildWithName("Slot0");slot.removeProperty("dspSchema",nullptr);
+            eq->setValueNotifyingHost(0.f);slotOK=slotOK&&p.recallUserMix(0)&&eq->getValue()==0.f;
+            p.recallMixerPreset(initial);check(slotOK,"mixer DSP user slots project roundtrip and legacy level-only compatibility");
         }
         p.prepareToPlay(48000,64);
         {
