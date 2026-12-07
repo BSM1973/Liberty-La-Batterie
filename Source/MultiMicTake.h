@@ -56,6 +56,34 @@ inline bool validRoutes(const Routes& routes) noexcept {
             return false;
     return true;
 }
+// Group controls are deliberately separate from note/instrument gains.
+enum class MicGroup : std::uint8_t { close, overhead, room, auxiliary, count };
+struct MicControl {float gain=1.f;bool mute=false,solo=false;};
+using MicMix=std::array<MicControl,4>;
+inline int micGroup(Role role) noexcept {
+    switch(role){
+        case Role::closePrimary:case Role::closeSecondary:return 0;
+        case Role::overheadLeft:case Role::overheadRight:return 1;
+        case Role::roomLeft:case Role::roomRight:return 2;
+        case Role::auxiliary:return 3;
+        default:return -1;
+    }
+}
+inline bool makeMicMixRoutes(const Take& take,const Routes& base,const MicMix& controls,Routes& output) noexcept {
+    if(validate(take)!=Status::valid||!validRoutes(base))return false;
+    bool anySolo=false;
+    for(const auto& c:controls){if(!std::isfinite(c.gain)||c.gain<0.f||c.gain>4.f)return false;anySolo|=c.solo;}
+    auto result=base;
+    for(std::size_t i=0;i<take.count;++i){
+        const int group=micGroup(take.stems[i].role);
+        if(group<0)continue; // legacy stereo is never remapped
+        const auto& c=controls[static_cast<std::size_t>(group)];
+        const float gain=c.mute||(anySolo&&!c.solo)?0.f:c.gain;
+        auto& m=result[i];m.ll*=gain;m.lr*=gain;m.rl*=gain;m.rr*=gain;
+    }
+    if(!validRoutes(result))return false;
+    output=result;return true;
+}
 // Prototype kernel; fixed memory, no locks, no allocation. Caller supplies aligned frames.
 inline Frame mixFrame(const Frames& inputs,const Routes& routes,std::size_t count) noexcept {
     Frame out{};
