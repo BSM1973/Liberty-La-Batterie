@@ -1028,6 +1028,16 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            Frame direct{.5f,-.5f},spill{.25f,.125f},out{};
+            bool good=combineBleed(direct,spill,true,0.f,out)&&out.left==.5f&&out.right==-.5f;
+            good=good&&combineBleed(direct,spill,true,.5f,out)&&out.left==.625f&&out.right==-.4375f;
+            good=good&&combineBleed(direct,spill,true,1.f,out)&&out.left==.75f&&out.right==-.375f;
+            good=good&&!combineBleed(direct,spill,false,0.f,out)&&out.left==.75f;
+            good=good&&!combineBleed(direct,spill,true,-1.f,out)&&!combineBleed(direct,spill,true,std::numeric_limits<float>::quiet_NaN(),out);
+            check(good,"mixer isolated bleed zero half unity and unavailable isolation rejection");
+        }
+
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
