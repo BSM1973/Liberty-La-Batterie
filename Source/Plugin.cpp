@@ -1,6 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
 #include "Mixer0408.h"
+#include "Mixer0409.h"
 #include "Mixer0410.h"
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
@@ -79,6 +80,7 @@ public:
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"master",1},"Master",juce::NormalisableRange<float>{-60,6,0.1f},0));
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"fxReturn",2},"FX Return",juce::NormalisableRange<float>{0,1,.01f},1));
         p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"fxFeedback",2},"FX Feedback",juce::NormalisableRange<float>{0,.95f,.01f},0));
+        p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"fxReverb",2},"FX Reverb",false));
         for(int i=0;i<slots;++i){
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("gain",i),1},u(names[i])+" Volume",juce::NormalisableRange<float>{-60,6,0.1f},0));
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("pan",i),1},u(names[i])+" Pan",juce::NormalisableRange<float>{-1,1,0.01f},0));
@@ -89,6 +91,12 @@ public:
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("eqFreq",i),2},u(names[i])+" EQ Frequency",juce::NormalisableRange<float>{20,20000,1,.3f},1000));
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("eqGain",i),2},u(names[i])+" EQ Gain",juce::NormalisableRange<float>{-18,18,.1f},0));
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("eqQ",i),2},u(names[i])+" EQ Q",juce::NormalisableRange<float>{.1f,20,.01f,.4f},1));
+            p.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{id("compOn",i),2},u(names[i])+" Compressor",false));
+            p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("compThreshold",i),2},u(names[i])+" Comp Threshold",juce::NormalisableRange<float>{-60,0,.1f},-18));
+            p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("compRatio",i),2},u(names[i])+" Comp Ratio",juce::NormalisableRange<float>{1,20,.1f},4));
+            p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("compAttack",i),2},u(names[i])+" Comp Attack",juce::NormalisableRange<float>{.1f,200,.1f,.3f},10));
+            p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("compRelease",i),2},u(names[i])+" Comp Release",juce::NormalisableRange<float>{5,2000,1,.3f},100));
+            p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("compMakeup",i),2},u(names[i])+" Comp Makeup",juce::NormalisableRange<float>{-24,24,.1f},0));
             p.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{id("send",i),2},u(names[i])+" FX Send",juce::NormalisableRange<float>{0,1,.01f},0));
         }
         return p;
@@ -141,9 +149,29 @@ public:
             }
         }
     }
+    std::array<lb::mixer::Compressor,slots> channelComp{};
+    std::array<std::array<std::atomic<float>*,6>,slots> compParams{};
+    std::array<std::array<float,5>,slots> compLast{};
+    std::array<bool,slots> compActive{};
+    void resetMixerCompressor(){for(auto& x:channelComp)x.reset();compActive.fill(false);}
+    void processMixerCompressor(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
+        for(int i=0;i<slots;++i){
+            const auto& p=compParams[i];const bool on=p[0]->load(std::memory_order_relaxed)>.5f;
+            std::array<float,5> settings{};for(int k=0;k<5;++k)settings[k]=p[k+1]->load(std::memory_order_relaxed);
+            if(!on){if(compActive[i])channelComp[i].reset();compActive[i]=false;continue;}
+            if(!compActive[i]||settings!=compLast[i]){
+                if(!channelComp[i].configure(rate,settings[0],settings[1],settings[2],settings[3],settings[4])){compActive[i]=false;continue;}
+                compLast[i]=settings;compActive[i]=true;
+            }
+            auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);auto& signal=(*mixerScratch)[i];
+            for(int n=0;n<end-begin;++n){float x=signal[0][n],y=signal[1][n];const float dryL=x,dryR=y;channelComp[i].process(x,y);l[n]+=x-dryL;r[n]+=y-dryR;signal[0][n]=x;signal[1][n]=y;}
+        }
+    }
     lb::mixer::DelayReturn mixerDelay;
     std::array<std::atomic<float>*,slots> sendParams{};
     std::atomic<float>* returnParam=nullptr;std::atomic<float>* feedbackParam=nullptr;
+    juce::Reverb mixerReverb;
+    std::atomic<float>* reverbParam=nullptr;
     bool sendStarted=false;
     void processMixerReturn(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
         std::array<float,slots> sends{};bool enabled=false;
@@ -151,11 +179,13 @@ public:
         if(!enabled&&!sendStarted)return;
         sendStarted=true;
         const float level=returnParam->load(std::memory_order_relaxed),feedback=feedbackParam->load(std::memory_order_relaxed);
+        const bool useReverb=reverbParam->load(std::memory_order_relaxed)>.5f;
         auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);
         for(int n=0;n<end-begin;++n){
             float left=0.f,right=0.f;
             for(int i=0;i<slots;++i)if(sends[i]>0.f){left+=(*mixerScratch)[i][0][n]*sends[i];right+=(*mixerScratch)[i][1][n]*sends[i];}
-            const auto wet=mixerDelay.process(left,right,1.f,feedback,level);l[n]+=wet[0];r[n]+=wet[1];
+            if(useReverb){mixerReverb.processStereo(&left,&right,1);l[n]+=left*level;r[n]+=right*level;}
+            else {const auto wet=mixerDelay.process(left,right,1.f,feedback,level);l[n]+=wet[0];r[n]+=wet[1];}
         }
     }
     float channelPeak(int slot,int ch) const noexcept {
@@ -238,11 +268,12 @@ public:
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("La Batterie").getChildFile("DevelopmentSamples");
     }
     explicit Processor(const juce::File& dir=developmentDirectory()):AudioProcessor(BusesProperties().withOutput("Stereo",juce::AudioChannelSet::stereo(),true)),state(*this,nullptr,"LA_BATTERIE",layout()){
-        master=state.getRawParameterValue("master");returnParam=state.getRawParameterValue("fxReturn");feedbackParam=state.getRawParameterValue("fxFeedback");
+        master=state.getRawParameterValue("master");returnParam=state.getRawParameterValue("fxReturn");feedbackParam=state.getRawParameterValue("fxFeedback");reverbParam=state.getRawParameterValue("fxReverb");
         for(int i=0;i<slots;++i){
             gain[i]=state.getRawParameterValue(id("gain",i)); pan[i]=state.getRawParameterValue(id("pan",i)); mute[i]=state.getRawParameterValue(id("mute",i)); solo[i]=state.getRawParameterValue(id("solo",i));
             pending[i].store(0);slotCounts[i].store(0);noteMap[i]=state.getRawParameterValue(id("note",i));sendParams[i]=state.getRawParameterValue(id("send",i));
             eqParams[i]={state.getRawParameterValue(id("eqOn",i)),state.getRawParameterValue(id("eqFreq",i)),state.getRawParameterValue(id("eqGain",i)),state.getRawParameterValue(id("eqQ",i))};
+            compParams[i]={state.getRawParameterValue(id("compOn",i)),state.getRawParameterValue(id("compThreshold",i)),state.getRawParameterValue(id("compRatio",i)),state.getRawParameterValue(id("compAttack",i)),state.getRawParameterValue(id("compRelease",i)),state.getRawParameterValue(id("compMakeup",i))};
         }
         loadSource(dir,false,false);
         streamWorker=std::thread([this]{streamLoop();});
@@ -372,7 +403,7 @@ public:
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
-        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();resetMixerInsert();mixerDelay.prepare(rate,250.0);sendStarted=false;
+        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();resetMixerInsert();resetMixerCompressor();mixerDelay.prepare(rate,250.0);mixerReverb.setSampleRate(rate);mixerReverb.reset();juce::Reverb::Parameters reverb;reverb.roomSize=.55f;reverb.damping=.5f;reverb.wetLevel=1.f;reverb.dryLevel=0.f;reverb.width=1.f;mixerReverb.setParameters(reverb);sendStarted=false;
     }
     void releaseResources()override{
         resetMixerMasterPeak();resetMixerChannelPeaks();
@@ -538,7 +569,7 @@ public:
         auditMixed+=mixedFrames;
 #endif
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
-        processMixerInsert(b,begin,end);processMixerReturn(b,begin,end);
+        processMixerInsert(b,begin,end);processMixerCompressor(b,begin,end);processMixerReturn(b,begin,end);
         const float decay=static_cast<float>(2.0*(end-begin)/rate);
         for(int i=0;i<slots;++i)for(int ch=0;ch<2;++ch){
             const auto peak=juce::FloatVectorOperations::findMinAndMax((*mixerScratch)[i][ch].data(),end-begin);
@@ -2804,6 +2835,22 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         fxOK=fxOK&&approximatelyEqual(tail.getSample(0,11936),.125f)&&approximatelyEqual(tail.getSample(1,11936),.125f);
         send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
         check(fxOK,"mixer actual post-fader send wet return at 250 ms retains dry signal");
+        auto* reverbParam=p.state.getParameter("fxReverb");reverbParam->setValueNotifyingHost(1.f);send->setValueNotifyingHost(.5f);
+        p.prepareToPlay(48000,64);hit(38,127,0);
+        bool reverbOK=approximatelyEqual(audio.getSample(0,0),.25f);
+        p.processBlock(tail,emptyMidi);
+        reverbOK=reverbOK&&tail.getMagnitude(0,0,12000)>1e-5f&&tail.getMagnitude(1,0,12000)>1e-5f;
+        reverbParam->setValueNotifyingHost(0.f);send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
+        check(reverbOK,"mixer actual wet-only reverb return preserves dry attack and produces tail");
+        }
+        {
+        p.prepareToPlay(48000,64);
+        auto apply=[&](const char* key,float value){auto* param=p.state.getParameter(id(key,1));param->setValueNotifyingHost(param->convertTo0to1(value));};
+        apply("compOn",1.f);apply("compThreshold",-60.f);apply("compAttack",.1f);
+        hit(38,127);lb::mixer::Compressor reference;reference.configure(48000,-60,4,.1,100,0);float l=.25f,r=.25f;reference.process(l,r);
+        check(std::abs(audio.getSample(0,5)-l)<1e-5f&&l<.25f,"mixer actual compressor insertion changes channel PCM");
+        apply("compOn",0.f);p.prepareToPlay(48000,64);hit(38,127);
+        check(approximatelyEqual(audio.getSample(0,5),.25f),"mixer actual compressor bypass retains dry PCM");
         }
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
