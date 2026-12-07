@@ -677,20 +677,43 @@ public:
     int getNumPrograms()override{return 1;} int getCurrentProgram()override{return 0;} void setCurrentProgram(int)override{} const juce::String getProgramName(int)override{return "Metal Factory";} void changeProgramName(int,const juce::String&)override{}
     bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;
     // Mix-only snapshots: never replace the bank, MIDI map or editor state.
-    struct MixerPreset {std::array<float,slots> gain{},pan{};std::array<bool,slots> mute{},solo{};float master=0.f;};
-    MixerPreset captureMixerPreset() const noexcept {
+    static constexpr int dspPresetKeys=11;
+    static constexpr const char* dspPresetKey(int k) noexcept {
+        constexpr const char* keys[]={"eqOn","eqFreq","eqGain","eqQ","compOn","compThreshold","compRatio","compAttack","compRelease","compMakeup","send"};return keys[k];
+    }
+    static constexpr const char* returnPresetKey(int k) noexcept {
+        constexpr const char* keys[]={"fxReturn","fxFeedback","fxReverb"};return keys[k];
+    }
+    struct MixerPreset {
+        std::array<float,slots> gain{},pan{};std::array<bool,slots> mute{},solo{};float master=0.f;
+        bool includesDSP=false;
+        std::array<std::array<float,dspPresetKeys>,slots> dsp{};
+        std::array<float,3> returns{};
+    };
+    void fillPresetDSP(MixerPreset& value,bool defaults) const {
+        value.includesDSP=true;
+        for(int i=0;i<slots;++i)for(int k=0;k<dspPresetKeys;++k){auto* p=state.getParameter(id(dspPresetKey(k),i));value.dsp[i][k]=defaults?p->getDefaultValue():p->getValue();}
+        for(int k=0;k<3;++k){auto* p=state.getParameter(returnPresetKey(k));value.returns[k]=defaults?p->getDefaultValue():p->getValue();}
+    }
+    MixerPreset captureMixerPreset() const {
         MixerPreset result;result.master=master->load();
         for(int i=0;i<slots;++i){result.gain[i]=gain[i]->load();result.pan[i]=pan[i]->load();result.mute[i]=mute[i]->load()>.5f;result.solo[i]=solo[i]->load()>.5f;}
-        return result;
+        fillPresetDSP(result,false);return result;
     }
     // Message thread only. Validate the entire snapshot before any host notification.
     bool recallMixerPreset(const MixerPreset& value){
         auto valid=[](float x,float lo,float hi){return std::isfinite(x)&&x>=lo&&x<=hi;};
         if(!valid(value.master,-60,6))return false;
+        if(value.includesDSP){for(const auto& row:value.dsp)for(float x:row)if(!valid(x,0,1))return false;for(float x:value.returns)if(!valid(x,0,1))return false;}
         for(int i=0;i<slots;++i)if(!valid(value.gain[i],-60,6)||!valid(value.pan[i],-1,1))return false;
         auto set=[&](const juce::String& key,float x){auto* p=state.getParameter(key);p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(x));p->endChangeGesture();};
         set("master",value.master);
         for(int i=0;i<slots;++i){set(id("gain",i),value.gain[i]);set(id("pan",i),value.pan[i]);set(id("mute",i),value.mute[i]?1.f:0.f);set(id("solo",i),value.solo[i]?1.f:0.f);}
+        if(value.includesDSP){
+            auto normalized=[&](const juce::String& key,float x){auto* p=state.getParameter(key);p->beginChangeGesture();p->setValueNotifyingHost(x);p->endChangeGesture();};
+            for(int i=0;i<slots;++i)for(int k=0;k<dspPresetKeys;++k)normalized(id(dspPresetKey(k),i),value.dsp[i][k]);
+            for(int k=0;k<3;++k)normalized(returnPresetKey(k),value.returns[k]);
+        }
         return true;
     }
     bool recallFactoryMix(int index){
@@ -698,7 +721,7 @@ public:
         if(index<0||index>2)return false;
         if(index==1){preset.gain[0]=-2.f;preset.gain[1]=-1.f;preset.gain[2]=-6.f;for(int i=8;i<14;++i)preset.gain[i]=-5.f;preset.master=-3.f;}
         if(index==2){preset.gain[0]=-4.f;preset.gain[1]=-3.f;preset.gain[2]=-4.f;for(int i=3;i<8;++i)preset.gain[i]=-2.f;preset.master=-3.f;}
-        return recallMixerPreset(preset);
+        fillPresetDSP(preset,true);return recallMixerPreset(preset);
     }
     void getStateInformation(juce::MemoryBlock& b)override{
         auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
@@ -2814,6 +2837,16 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         presetOK=presetOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
         presetOK=presetOK&&!p.recallFactoryMix(3)&&p.recallMixerPreset(initial);
         check(presetOK,"mixer factory preset recall real PCM and invalid preset rejection");
+        {
+            auto* eq=p.state.getParameter(id("eqOn",1));auto* send=p.state.getParameter(id("send",1));auto* comp=p.state.getParameter(id("compRatio",1));auto* reverb=p.state.getParameter("fxReverb");
+            eq->setValueNotifyingHost(1.f);send->setValueNotifyingHost(.5f);comp->setValueNotifyingHost(.7f);reverb->setValueNotifyingHost(1.f);
+            auto captured=p.captureMixerPreset();bool good=captured.includesDSP&&p.recallFactoryMix(0)&&eq->getValue()==0.f&&send->getValue()==0.f&&reverb->getValue()==0.f;
+            good=good&&p.recallMixerPreset(captured)&&eq->getValue()==1.f&&std::abs(send->getValue()-.5f)<.011f&&std::abs(comp->getValue()-.7f)<.011f&&reverb->getValue()==1.f;
+            auto invalid=captured;invalid.dsp[0][0]=2.f;invalid.master=-12.f;
+            good=good&&!p.recallMixerPreset(invalid)&&p.captureMixerPreset().master==captured.master;
+            good=good&&p.recallMixerPreset(initial);
+            check(good,"mixer complete implemented insert and return preset snapshot recall and validation");
+        }
         p.prepareToPlay(48000,64);
         {
         p.prepareToPlay(48000,64);
