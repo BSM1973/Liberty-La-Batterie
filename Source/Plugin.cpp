@@ -2315,6 +2315,13 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                     hit(36,127);good=good&&equals(.3125f,.3125f);
                     good=good&&p.auditMultimic->setMicrophoneMix(MicMix{});
                     check(good,"mixer actual experimental microphone mute polarity width and restore");
+                    audio.setSize(2,32);hit(36,127);
+                    bool liveOK=p.auditMultimic->activeVoices()>0&&p.auditMultimic->setMicrophoneMix(allMuted);
+                    midi.clear();p.processBlock(audio,midi);
+                    liveOK=liveOK&&std::abs(audio.getSample(0,0)-.375f)<2e-6f&&std::abs(audio.getSample(0,31)-.375f*(1.f-31.f/480.f))<2e-6f;
+                    audio.setSize(2,128);p.processBlock(audio,midi);
+                    liveOK=liveOK&&p.auditMultimic->activeVoices()==0&&p.auditMultimic->setMicrophoneMix(MicMix{});
+                    check(liveOK,"mixer actual live microphone mute ramp retains active tail");
                 }
                 // Retain original exact hard-mute contract as an explicit
                 // zero-duration test, then qualify the new smoothed mode.
