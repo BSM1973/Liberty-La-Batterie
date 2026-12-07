@@ -1,5 +1,9 @@
 #pragma once
 #include "MultiMicAsync.h"
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 namespace lb::multimic {
 // Preparation-only profile planning; never changes the cache while running.
@@ -55,6 +59,7 @@ private:
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
+    std::atomic<int> diskWorkerQosResult{-1};
     bool running=false;
     bool live(std::size_t i) const noexcept {
         return retirement[i].load(std::memory_order_acquire)==0;
@@ -72,6 +77,12 @@ private:
         retirement[i].store(2,std::memory_order_release);
     }
     void work() noexcept {
+#if defined(__APPLE__)
+        // Request responsiveness only for the disk worker, never the audio callback.
+        diskWorkerQosResult.store(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0),std::memory_order_release);
+#else
+        diskWorkerQosResult.store(-2,std::memory_order_release); // not applicable
+#endif
         while(!stopWorker.load(std::memory_order_acquire)){
             AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
             for(std::size_t i=0;i<count;++i){
@@ -101,6 +112,7 @@ private:
     }
 public:
     explicit PolyStream(std::uint64_t memoryBudget=256ull*1024*1024):budget(memoryBudget){}
+    int workerQosResult() const noexcept {return diskWorkerQosResult.load(std::memory_order_acquire);}
     PolyStream(const PolyStream&)=delete;
     PolyStream& operator=(const PolyStream&)=delete;
     ~PolyStream(){stop();}
@@ -139,6 +151,7 @@ public:
     bool start(){
         if(running||!count)return false;
         stopWorker.store(false,std::memory_order_release);
+        diskWorkerQosResult.store(-1,std::memory_order_relaxed);
         try{worker=std::thread([this]{work();});}catch(...){return false;}
         running=true;activeEpoch=strikes[0]->generation();return true;
     }
