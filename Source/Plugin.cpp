@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
+#include "Mixer0409.h"
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
 #include "MultiMicStream.h"
@@ -1028,6 +1029,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            lb::mixer::Compressor c;bool good=c.configure(48000,-20,4,1,100,0);
+            float l=0,r=0;
+            for(int i=0;i<48000;++i){l=1;r=.5f;c.process(l,r);}
+            good=good&&std::abs(20*std::log10(l)+15)<.02&&std::abs(r-l*.5f)<1e-6f;
+            c.reset();good=good&&c.configure(48000,-20,1,1,100,0);l=.5f;r=-.25f;c.process(l,r);
+            check(good&&l==.5f&&r==-.25f&&!c.configure(48000,-20,0,1,100,0),"mixer compressor linked ratio unity invalid configuration");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
