@@ -84,6 +84,43 @@ inline bool makeMicMixRoutes(const Take& take,const Routes& base,const MicMix& c
     if(!validRoutes(result))return false;
     output=result;return true;
 }
+// Stereo width applies to the routed stereo signal, not to the source file.
+// Width 0 = mono mid, 1 = identity, 2 = doubled side. Polarity reverses both sides.
+inline bool stereoControl(const Matrix& input,float width,bool invert,Matrix& output) noexcept {
+    if(!std::isfinite(width)||width<0.f||width>2.f)return false;
+    const float a=(1.f+width)*.5f,b=(1.f-width)*.5f,sign=invert?-1.f:1.f;
+    Matrix next{sign*(a*input.ll+b*input.rl),sign*(a*input.lr+b*input.rr),
+                sign*(b*input.ll+a*input.rl),sign*(b*input.lr+a*input.rr)};
+    if(!std::isfinite(next.ll)||!std::isfinite(next.lr)||!std::isfinite(next.rl)||!std::isfinite(next.rr))return false;
+    output=next;return true;
+}
+
+// Bleed is adjustable only when the direct and spill signals are separately
+// available and sample aligned. A pre-mixed microphone stem cannot be separated
+// by this kernel; missing isolated bleed is explicitly rejected.
+inline bool combineBleed(Frame direct,Frame spill,bool isolated,float level,Frame& output) noexcept {
+    if(!isolated||!std::isfinite(level)||level<0.f||level>1.f||
+       !std::isfinite(direct.left)||!std::isfinite(direct.right)||
+       !std::isfinite(spill.left)||!std::isfinite(spill.right))return false;
+    Frame next{direct.left+spill.left*level,direct.right+spill.right*level};
+    if(!std::isfinite(next.left)||!std::isfinite(next.right))return false;
+    output=next;return true;
+}
+
+// Stereo master plus 16 independent stereo instrument destinations.
+// Each strip has exactly one destination, preventing unintended double summing.
+// Host layout and disabled-output negotiation must be handled before calling.
+constexpr std::size_t mixerBusCount=17;
+using MixerBusFrame=std::array<Frame,mixerBusCount>;
+using MixerBusMask=std::array<bool,mixerBusCount>;
+inline bool routeMixerFrame(MixerBusFrame& out,const MixerBusMask& enabled,int bus,Frame signal) noexcept {
+    if(bus<0||bus>=static_cast<int>(mixerBusCount)||!enabled[static_cast<std::size_t>(bus)]||
+       !std::isfinite(signal.left)||!std::isfinite(signal.right))return false;
+    auto& dst=out[static_cast<std::size_t>(bus)];
+    const Frame next{dst.left+signal.left,dst.right+signal.right};
+    if(!std::isfinite(next.left)||!std::isfinite(next.right))return false;
+    dst=next;return true;
+}
 // Prototype kernel; fixed memory, no locks, no allocation. Caller supplies aligned frames.
 inline Frame mixFrame(const Frames& inputs,const Routes& routes,std::size_t count) noexcept {
     Frame out{};
