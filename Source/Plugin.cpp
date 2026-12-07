@@ -106,6 +106,31 @@ public:
     }
     std::atomic<std::uint64_t> maxPageReadNs{0},expiredPageCompletions{0},pageReadFailures{0},missQueued{0},missFilling{0},missInvalid{0},missAbsent{0};
     std::atomic<int> workerPriorityResult{-1};
+    // Post-master sample peak envelope, audio writer / UI readers.
+    std::array<std::atomic<float>,2> mixerMasterPeak{};
+    // Exact per-instrument summed post-fader signal, in bounded 512-frame chunks.
+    // The existing master accumulation order is retained.
+    using MixerScratch=std::array<std::array<std::array<float,512>,2>,slots>;
+    std::unique_ptr<MixerScratch> mixerScratch=std::make_unique<MixerScratch>(); // allocated at construction, not on audio thread
+    std::array<std::array<std::atomic<float>,2>,slots> mixerChannelPeaks{};
+    float channelPeak(int slot,int ch) const noexcept {
+        return slot>=0&&slot<slots&&ch>=0&&ch<2?mixerChannelPeaks[slot][ch].load(std::memory_order_relaxed):0.f;
+    }
+    void resetMixerChannelPeaks() noexcept {
+        for(auto& channel:mixerChannelPeaks)for(auto& peak:channel)peak.store(0.f,std::memory_order_relaxed);
+    }
+    void resetMixerMasterPeak() noexcept {for(auto& x:mixerMasterPeak)x.store(0.f,std::memory_order_relaxed);}
+    void updateMixerMasterPeak(const juce::AudioBuffer<float>& b) noexcept {
+        const float decay=static_cast<float>(2.0*b.getNumSamples()/rate);
+        for(int ch=0;ch<2;++ch){
+            const float peak=ch<b.getNumChannels()&&b.getNumSamples()>0?b.getMagnitude(ch,0,b.getNumSamples()):0.f;
+            const auto prior=mixerMasterPeak[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
+            mixerMasterPeak[static_cast<std::size_t>(ch)].store(std::max(std::isfinite(peak)?peak:0.f,std::max(0.f,prior-decay)),std::memory_order_relaxed);
+        }
+    }
+    float masterPeak(int channel) const noexcept {
+        return channel>=0&&channel<2?mixerMasterPeak[static_cast<std::size_t>(channel)].load(std::memory_order_relaxed):0.f;
+    }
     std::atomic<std::uint64_t> streamUnderruns{0},streamReads{0},streamReadBytes{0},callbackBlocks{0},callbackNanos{0},peakCallbackNanos{0},diskReadNanos{0},residentPcmBytes{0};
     std::atomic<int> streamedSamples{0};
     std::atomic<std::uint64_t> readerOpens{0},readerReuses{0},offlineReads{0},offlineFailures{0},sourceFileBytes{0},deadlineMisses{0};
@@ -301,9 +326,10 @@ public:
         resetVoices();offlineCache.reset();
         for(auto& instrument:bank)for(auto& layer:instrument)layer.next=0;
         for(auto& p:pending)p.store(0);
-        lastHit.store(-1);nextVoice=0;
+        lastHit.store(-1);nextVoice=0;resetMixerMasterPeak();resetMixerChannelPeaks();
     }
     void releaseResources()override{
+        resetMixerMasterPeak();resetMixerChannelPeaks();
 #if defined(LB_VISUAL_AUDIT)
         auditRemoveMultimic();
 #endif
@@ -325,8 +351,9 @@ public:
         if(sample->streamed()&&!isNonRealtime())ensurePages(*it,voiceIndex,*sample,0);
         int active=0;for(const auto& voice:voices)if(voice.slot>=0)++active;if(active>peakVoices.load())peakVoices.store(active);
     }
-    void render(juce::AudioBuffer<float>& b,int begin,int end){
-        if(end<=begin)return;
+    void renderMeteredChunk(juce::AudioBuffer<float>& b,int begin,int end){
+        if(end<=begin||end-begin>512)return;
+        for(auto& channel:*mixerScratch)for(auto& side:channel)std::fill_n(side.data(),end-begin,0.f);
         const bool offline=isNonRealtime();
         std::array<bool,slots> soloed{};bool anySolo=false;
         for(int i=0;i<slots;++i){soloed[i]=solo[i]->load(std::memory_order_relaxed)>0.5f;anySolo|=soloed[i];}
@@ -402,6 +429,8 @@ public:
 #endif
                         mixContiguous(outL+t,srcL,left,count);
                         mixContiguous(outR+t,srcR,right,count);
+                        mixContiguous((*mixerScratch)[i][0].data()+t-begin,srcL,left,count);
+                        mixContiguous((*mixerScratch)[i][1].data()+t-begin,srcR,right,count);
 #if defined(LB_VISUAL_AUDIT)
                         if(auditDetailed){
                             const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-mixBegan).count();
@@ -445,7 +474,8 @@ public:
                 }
                 if(ready){if(v.missing){v.fade=0.f;v.missing=false;}if(v.fade<1.f)v.fade=juce::jmin(1.f,v.fade+1.f/64.f);v.lastL=l;v.lastR=r;l*=v.fade;r*=v.fade;}
                 else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else {streamUnderruns.fetch_add(1,std::memory_order_relaxed);classifyMissingPage(voiceIndex,(a/pageFrames)*pageFrames);}v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
-                outL[t]+=l*left;outR[t]+=r*right;v.pos+=step;
+                outL[t]+=l*left;outR[t]+=r*right;
+                (*mixerScratch)[i][0][t-begin]+=l*left;(*mixerScratch)[i][1][t-begin]+=r*right;v.pos+=step;
             }
             // Retire a completed voice at the end of this render segment, including
             // an exact block or MIDI-event boundary. A following note must reuse
@@ -462,6 +492,16 @@ public:
         auditMixed+=mixedFrames;
 #endif
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
+        const float decay=static_cast<float>(2.0*(end-begin)/rate);
+        for(int i=0;i<slots;++i)for(int ch=0;ch<2;++ch){
+            const auto peak=juce::FloatVectorOperations::findMinAndMax((*mixerScratch)[i][ch].data(),end-begin);
+            const float magnitude=std::max(std::abs(peak.getStart()),std::abs(peak.getEnd()));
+            auto& target=mixerChannelPeaks[i][ch];
+            target.store(std::max(std::isfinite(magnitude)?magnitude:0.f,std::max(0.f,target.load(std::memory_order_relaxed)-decay)),std::memory_order_relaxed);
+        }
+    }
+    void render(juce::AudioBuffer<float>& b,int begin,int end){
+        for(int at=begin;at<end;){const int next=at+std::min(512,end-at);renderMeteredChunk(b,at,next);at=next;}
     }
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
         const auto began=std::chrono::steady_clock::now();
@@ -489,6 +529,7 @@ public:
         juce::ScopedNoDenormals guard; b.clear();
 #if defined(LB_VISUAL_AUDIT)
         if(auditMultimic){
+            resetMixerChannelPeaks(); // per-role metering is a separate qualification
             lb::multimic::ExperimentalPlayer::NoteGains controls{};
             std::array<bool,128> assigned{};
             bool anySolo=false;
@@ -507,7 +548,7 @@ public:
             }
             auditMultimic->setNoteGains(controls);
             if(!auditMultimic->process(b,midi))b.clear();
-            b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();return;
+            b.applyGain(juce::Decibels::decibelsToGain(master->load()));updateMixerMasterPeak(b);midi.clear();return;
         }
 #endif
 #if defined(LB_VISUAL_AUDIT)
@@ -524,7 +565,7 @@ public:
 #if defined(LB_VISUAL_AUDIT)
         const auto masterStart=std::chrono::steady_clock::now();
 #endif
-        b.applyGain(juce::Decibels::decibelsToGain(master->load()));midi.clear();
+        b.applyGain(juce::Decibels::decibelsToGain(master->load()));updateMixerMasterPeak(b);midi.clear();
 #if defined(LB_VISUAL_AUDIT)
         const auto bookkeepingStart=std::chrono::steady_clock::now();
 #endif
@@ -557,6 +598,61 @@ public:
     double getTailLengthSeconds()const override{return 30;}
     int getNumPrograms()override{return 1;} int getCurrentProgram()override{return 0;} void setCurrentProgram(int)override{} const juce::String getProgramName(int)override{return "Metal Factory";} void changeProgramName(int,const juce::String&)override{}
     bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;
+    // Mix-only snapshots: never replace the bank, MIDI map or editor state.
+    struct MixerPreset {std::array<float,slots> gain{},pan{};std::array<bool,slots> mute{},solo{};float master=0.f;};
+    MixerPreset captureMixerPreset() const noexcept {
+        MixerPreset result;result.master=master->load();
+        for(int i=0;i<slots;++i){result.gain[i]=gain[i]->load();result.pan[i]=pan[i]->load();result.mute[i]=mute[i]->load()>.5f;result.solo[i]=solo[i]->load()>.5f;}
+        return result;
+    }
+    // Message thread only. Validate the entire snapshot before any host notification.
+    bool recallMixerPreset(const MixerPreset& value){
+        auto valid=[](float x,float lo,float hi){return std::isfinite(x)&&x>=lo&&x<=hi;};
+        if(!valid(value.master,-60,6))return false;
+        for(int i=0;i<slots;++i)if(!valid(value.gain[i],-60,6)||!valid(value.pan[i],-1,1))return false;
+        auto set=[&](const juce::String& key,float x){auto* p=state.getParameter(key);p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(x));p->endChangeGesture();};
+        set("master",value.master);
+        for(int i=0;i<slots;++i){set(id("gain",i),value.gain[i]);set(id("pan",i),value.pan[i]);set(id("mute",i),value.mute[i]?1.f:0.f);set(id("solo",i),value.solo[i]?1.f:0.f);}
+        return true;
+    }
+    bool recallFactoryMix(int index){
+        MixerPreset preset{};
+        if(index<0||index>2)return false;
+        if(index==1){preset.gain[0]=-2.f;preset.gain[1]=-1.f;preset.gain[2]=-6.f;for(int i=8;i<14;++i)preset.gain[i]=-5.f;preset.master=-3.f;}
+        if(index==2){preset.gain[0]=-4.f;preset.gain[1]=-3.f;preset.gain[2]=-4.f;for(int i=3;i<8;++i)preset.gain[i]=-2.f;preset.master=-3.f;}
+        return recallMixerPreset(preset);
+    }
+    // Four user slots are session-local and serialized with the existing APVTS state.
+    bool hasUserMix(int index) const{
+        if(index<0||index>=4)return false;
+        auto list=state.state.getChildWithName("MixerUserPresets");
+        return list.isValid()&&list.getChildWithName("Slot"+juce::String(index)).isValid();
+    }
+    bool saveUserMix(int index){
+        if(index<0||index>=4)return false;
+        auto list=state.state.getOrCreateChildWithName("MixerUserPresets",nullptr);
+        auto slot=list.getOrCreateChildWithName("Slot"+juce::String(index),nullptr);
+        auto value=captureMixerPreset();slot.setProperty("master",value.master,nullptr);
+        for(int i=0;i<slots;++i){
+            slot.setProperty(id("gain",i),value.gain[i],nullptr);slot.setProperty(id("pan",i),value.pan[i],nullptr);
+            slot.setProperty(id("mute",i),value.mute[i],nullptr);slot.setProperty(id("solo",i),value.solo[i],nullptr);
+        }
+        return true;
+    }
+    bool recallUserMix(int index){
+        if(!hasUserMix(index))return false;
+        auto slot=state.state.getChildWithName("MixerUserPresets").getChildWithName("Slot"+juce::String(index));
+        if(!slot.hasProperty("master"))return false;
+        MixerPreset value{};value.master=static_cast<float>(slot.getProperty("master"));
+        for(int i=0;i<slots;++i){
+            for(const auto* key:{"gain","pan","mute","solo"})if(!slot.hasProperty(id(key,i)))return false;
+            value.gain[i]=static_cast<float>(slot.getProperty(id("gain",i)));
+            value.pan[i]=static_cast<float>(slot.getProperty(id("pan",i)));
+            value.mute[i]=static_cast<bool>(slot.getProperty(id("mute",i)));
+            value.solo[i]=static_cast<bool>(slot.getProperty(id("solo",i)));
+        }
+        return recallMixerPreset(value);
+    }
     void getStateInformation(juce::MemoryBlock& b)override{
         auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
         {const juce::ScopedLock lock(getCallbackLock());juce::ValueTree edits("BankEdits");edits.setProperty("source",activeSource,nullptr);
@@ -2633,6 +2729,12 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         simultaneous.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);
         p.processBlock(audio,simultaneous);
         check(approximatelyEqual(audio.getSample(0,5),.55f)&&approximatelyEqual(audio.getSample(1,5),.65f),"simultaneous instruments sum");
+        check(approximatelyEqual(p.masterPeak(0),audio.getMagnitude(0,0,64))&&approximatelyEqual(p.masterPeak(1),audio.getMagnitude(1,0,64)),"mixer master stereo peak reflects actual output");
+        check(approximatelyEqual(p.channelPeak(0,0),.3f)&&approximatelyEqual(p.channelPeak(0,1),.4f)&&approximatelyEqual(p.channelPeak(1,0),.25f)&&p.channelPeak(2,0)==0.f,"mixer independent instrument stereo peaks");
+        p.prepareToPlay(48000,64);
+        juce::MidiBuffer two;two.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);two.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);
+        p.processBlock(audio,two);
+        check(approximatelyEqual(p.channelPeak(0,0),.8f)&&approximatelyEqual(p.channelPeak(0,1),1.f),"mixer sums overlapping voices in one channel before measuring");
         // Verify parameter edits invalidate cached coefficients and mute/solo stay live.
         auto set=[&](const char* name,int slot,float value){auto* parameter=p.state.getParameter(id(name,slot));parameter->setValueNotifyingHost(parameter->convertTo0to1(value));};
         set("gain",1,-6.f);set("pan",1,1.f);
@@ -2659,6 +2761,20 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         set("solo",0,0.f);set("mute",1,1.f);hit(38,127);check(silent(audio),"mute stays live with cached coefficients");
         set("mute",1,0.f);set("gain",1,0.f);set("pan",1,0.f);
         hit(38,127);check(approximatelyEqual(audio.getSample(0,5),.25f)&&approximatelyEqual(audio.getSample(1,5),.25f),"cached coefficients restore unity gain and centre pan");
+        p.prepareToPlay(48000,64);
+        check(p.masterPeak(0)==0.f&&p.masterPeak(1)==0.f&&p.channelPeak(0,0)==0.f,"mixer meters reset on prepare");
+        const auto initial=p.captureMixerPreset();bool presetOK=p.recallFactoryMix(1);hit(38,127);
+        presetOK=presetOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
+        presetOK=presetOK&&!p.recallFactoryMix(3)&&p.recallMixerPreset(initial);
+        check(presetOK,"mixer factory preset recall real PCM and invalid preset rejection");
+        bool userOK=!p.recallUserMix(0)&&p.recallFactoryMix(1)&&p.saveUserMix(0)&&p.recallFactoryMix(0)&&p.recallUserMix(0);
+        hit(38,127);userOK=userOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
+        juce::MemoryBlock stored;p.getStateInformation(stored);
+        auto restoredMix=std::make_unique<Processor>(root);restoredMix->setStateInformation(stored.getData(),static_cast<int>(stored.getSize()));restoredMix->prepareToPlay(48000,64);
+        userOK=userOK&&restoredMix->hasUserMix(0)&&restoredMix->recallFactoryMix(0)&&restoredMix->recallUserMix(0);
+        juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);restoredMix->processBlock(audio,note);
+        userOK=userOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
+        p.recallMixerPreset(initial);check(userOK,"mixer user preset snapshot and host state roundtrip PCM");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
