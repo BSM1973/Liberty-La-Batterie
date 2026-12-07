@@ -100,6 +100,21 @@ public:
         if(p<=-1.f+endpointTolerance)return -1.f;
         return p;
     }
+    MicMix appliedMicMix{};
+    bool micMixKnown=false;
+    // Experimental mixer control: apply between strikes (no active voice),
+    // keep the original bank routes as the immutable reference. Not persisted yet.
+    bool setMicrophoneMix(const MicMix& controls) noexcept {
+        bool equal=micMixKnown;
+        for(std::size_t i=0;i<controls.size();++i){const auto& a=controls[i];const auto& b=appliedMicMix[i];equal=equal&&a.gain==b.gain&&a.mute==b.mute&&a.solo==b.solo&&a.width==b.width&&a.invert==b.invert;}
+        if(equal)return true;
+        if(engine.active()!=0)return false;
+        std::array<Routes,128> next{};
+        for(std::size_t i=0;i<strikeCount;++i)
+            if(!makeMicMixRoutes(bankReference.takes[i].take,bankReference.routes,controls,next[i]))return false;
+        for(std::size_t i=0;i<strikeCount;++i)if(!engine.setStrikeRoutes(i,next[i]))return false;
+        appliedMicMix=controls;micMixKnown=true;return true;
+    }
     struct NoteGain {float left=1.f,right=1.f;};
     using NoteGains=std::array<NoteGain,128>;
     void setSmoothingFrames(int frames) noexcept {smoothingFrames=juce::jlimit(0,19200,frames);}
