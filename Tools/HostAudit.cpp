@@ -371,7 +371,21 @@ int main(int argc,char** argv){
     if(!instance){std::cerr<<"Instantiation failed: "<<error<<std::endl;return 1;}
     bool ok=true;
     auto check=[&](bool result,const char* message){std::cout<<(result?"PASS ":"FAIL ")<<message<<std::endl;ok=ok&&result;};
-    check(descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->getTotalNumOutputChannels()==2&&instance->acceptsMidi(),"real hosted instrument topology and MIDI input");
+    // AU and VST3 hosts may select an initial layout different from the processor defaults.
+    // Log the observed topology before negotiating a stereo-only baseline.
+    std::cout<<"HOST INITIAL TOPOLOGY format="<<label<<" instrument="<<descriptions[0]->isInstrument
+             <<" midi="<<instance->acceptsMidi()<<" inputs="<<instance->getTotalNumInputChannels()
+             <<" outputs="<<instance->getTotalNumOutputChannels()<<" output_buses="<<instance->getBusCount(false)<<std::endl;
+    for(int i=0;i<instance->getBusCount(false);++i)
+        std::cout<<"HOST OUTPUT BUS index="<<i<<" enabled="<<instance->getBus(false,i)->isEnabled()
+                 <<" channels="<<instance->getChannelCountOfBus(false,i)<<std::endl;
+    auto baseline=instance->getBusesLayout();
+    if(baseline.outputBuses.size()>0){
+        baseline.outputBuses.set(0,juce::AudioChannelSet::stereo());
+        for(int i=1;i<baseline.outputBuses.size();++i)baseline.outputBuses.set(i,juce::AudioChannelSet::disabled());
+        check(instance->setBusesLayout(baseline),"host explicitly negotiates stereo-only baseline");
+    }
+    check(descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->getTotalNumOutputChannels()==2&&instance->acceptsMidi(),"real hosted instrument negotiated stereo topology and MIDI input");
     if(!ok)return 1;
     instance->setNonRealtime(true);
     instance->prepareToPlay(sampleRate,blockSize);
