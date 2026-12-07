@@ -1,5 +1,9 @@
 #pragma once
 #include "MultiMicAsync.h"
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 namespace lb::multimic {
 // Preparation-only profile planning; never changes the cache while running.
@@ -15,7 +19,8 @@ inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,i
             if(!bytes||bytes>budget-total){fits=false;break;}
             total+=bytes;
         }
-        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        // Candidate only: use six warmed pages for the measured 4096-frame expanded profile.
+        if(fits)return {slots,slots==12?(page==4096?6:3):2,slots==12?8192:2048,total};
         if(slots==6)break;
     }
     return {};
@@ -54,6 +59,7 @@ private:
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
     std::thread worker;
+    std::atomic<int> diskWorkerQosResult{-1};
     bool running=false;
     bool live(std::size_t i) const noexcept {
         return retirement[i].load(std::memory_order_acquire)==0;
@@ -71,6 +77,12 @@ private:
         retirement[i].store(2,std::memory_order_release);
     }
     void work() noexcept {
+#if defined(__APPLE__)
+        // Request responsiveness only for the disk worker, never the audio callback.
+        diskWorkerQosResult.store(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0),std::memory_order_release);
+#else
+        diskWorkerQosResult.store(-2,std::memory_order_release); // not applicable
+#endif
         while(!stopWorker.load(std::memory_order_acquire)){
             AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
             for(std::size_t i=0;i<count;++i){
@@ -82,7 +94,8 @@ private:
             // Rescan immediately after a failed claim; only sleep if the
             // entire scan found no pending work.
             if(best){best->serviceShared();}
-            else std::this_thread::sleep_for(std::chrono::microseconds(250));
+            // QA BF: shorten idle polling without blocking or signalling from the audio thread.
+            else std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
     }
     static bool range(const Voice& v,int frames,std::int64_t& first,std::int64_t& last) noexcept {
@@ -99,6 +112,7 @@ private:
     }
 public:
     explicit PolyStream(std::uint64_t memoryBudget=256ull*1024*1024):budget(memoryBudget){}
+    int workerQosResult() const noexcept {return diskWorkerQosResult.load(std::memory_order_acquire);}
     PolyStream(const PolyStream&)=delete;
     PolyStream& operator=(const PolyStream&)=delete;
     ~PolyStream(){stop();}
@@ -111,7 +125,9 @@ public:
     // before starting the shared worker. Existing PCM slots are reused.
     bool primeInitialPages(int pagesToPrime=1,bool pinCompleteTail=false) noexcept {
         // Leave at least three slots for actual tail streaming.
-        if(running||!count||pagesToPrime<1||pagesToPrime>3)return false;
+        if(running||!count||pagesToPrime<1||pagesToPrime>6)return false;
+        for(std::size_t i=0;i<count;++i)if(strikes[i]->streamPageCount()>strikes[i]->cacheSlots()&&
+            pagesToPrime>strikes[i]->cacheSlots()-3)return false;
         for(std::size_t i=0;i<count;++i){
             auto& s=*strikes[i];const auto first=s.firstStreamPage();
             if(first<0)continue;
@@ -135,6 +151,7 @@ public:
     bool start(){
         if(running||!count)return false;
         stopWorker.store(false,std::memory_order_release);
+        diskWorkerQosResult.store(-1,std::memory_order_relaxed);
         try{worker=std::thread([this]{work();});}catch(...){return false;}
         running=true;activeEpoch=strikes[0]->generation();return true;
     }
