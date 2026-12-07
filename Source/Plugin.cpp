@@ -110,7 +110,8 @@ public:
     std::array<std::atomic<float>,2> mixerMasterPeak{};
     // Exact per-instrument summed post-fader signal, in bounded 512-frame chunks.
     // The existing master accumulation order is retained.
-    std::array<std::array<std::array<float,512>,2>,slots> mixerScratch{};
+    using MixerScratch=std::array<std::array<std::array<float,512>,2>,slots>;
+    std::unique_ptr<MixerScratch> mixerScratch=std::make_unique<MixerScratch>(); // allocated at construction, not on audio thread
     std::array<std::array<std::atomic<float>,2>,slots> mixerChannelPeaks{};
     float channelPeak(int slot,int ch) const noexcept {
         return slot>=0&&slot<slots&&ch>=0&&ch<2?mixerChannelPeaks[slot][ch].load(std::memory_order_relaxed):0.f;
@@ -352,7 +353,7 @@ public:
     }
     void renderMeteredChunk(juce::AudioBuffer<float>& b,int begin,int end){
         if(end<=begin||end-begin>512)return;
-        for(auto& channel:mixerScratch)for(auto& side:channel)std::fill_n(side.data(),end-begin,0.f);
+        for(auto& channel:*mixerScratch)for(auto& side:channel)std::fill_n(side.data(),end-begin,0.f);
         const bool offline=isNonRealtime();
         std::array<bool,slots> soloed{};bool anySolo=false;
         for(int i=0;i<slots;++i){soloed[i]=solo[i]->load(std::memory_order_relaxed)>0.5f;anySolo|=soloed[i];}
@@ -428,8 +429,8 @@ public:
 #endif
                         mixContiguous(outL+t,srcL,left,count);
                         mixContiguous(outR+t,srcR,right,count);
-                        mixContiguous(mixerScratch[i][0].data()+t-begin,srcL,left,count);
-                        mixContiguous(mixerScratch[i][1].data()+t-begin,srcR,right,count);
+                        mixContiguous((*mixerScratch)[i][0].data()+t-begin,srcL,left,count);
+                        mixContiguous((*mixerScratch)[i][1].data()+t-begin,srcR,right,count);
 #if defined(LB_VISUAL_AUDIT)
                         if(auditDetailed){
                             const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-mixBegan).count();
@@ -474,7 +475,7 @@ public:
                 if(ready){if(v.missing){v.fade=0.f;v.missing=false;}if(v.fade<1.f)v.fade=juce::jmin(1.f,v.fade+1.f/64.f);v.lastL=l;v.lastR=r;l*=v.fade;r*=v.fade;}
                 else {v.queuedBase=-1;if(!v.missing){if(offline)offlineFailures.fetch_add(1,std::memory_order_relaxed);else {streamUnderruns.fetch_add(1,std::memory_order_relaxed);classifyMissingPage(voiceIndex,(a/pageFrames)*pageFrames);}v.missing=true;}v.fade=juce::jmax(0.f,v.fade-1.f/64.f);l=v.lastL*v.fade;r=v.lastR*v.fade;}
                 outL[t]+=l*left;outR[t]+=r*right;
-                mixerScratch[i][0][t-begin]+=l*left;mixerScratch[i][1][t-begin]+=r*right;v.pos+=step;
+                (*mixerScratch)[i][0][t-begin]+=l*left;(*mixerScratch)[i][1][t-begin]+=r*right;v.pos+=step;
             }
             // Retire a completed voice at the end of this render segment, including
             // an exact block or MIDI-event boundary. A following note must reuse
@@ -493,7 +494,7 @@ public:
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
         const float decay=static_cast<float>(2.0*(end-begin)/rate);
         for(int i=0;i<slots;++i)for(int ch=0;ch<2;++ch){
-            const auto peak=juce::FloatVectorOperations::findMinAndMax(mixerScratch[i][ch].data(),end-begin);
+            const auto peak=juce::FloatVectorOperations::findMinAndMax((*mixerScratch)[i][ch].data(),end-begin);
             const float magnitude=std::max(std::abs(peak.getStart()),std::abs(peak.getEnd()));
             auto& target=mixerChannelPeaks[i][ch];
             target.store(std::max(std::isfinite(magnitude)?magnitude:0.f,std::max(0.f,target.load(std::memory_order_relaxed)-decay)),std::memory_order_relaxed);
