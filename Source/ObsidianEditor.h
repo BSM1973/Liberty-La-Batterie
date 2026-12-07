@@ -160,6 +160,10 @@ public:
 
         master.setDoubleClickReturnValue(true,0.0);bus.setDoubleClickReturnValue(true,0.0);
         for(int i=0;i<3;++i)button(mixPresets[i],"",[this,i]{proc.recallFactoryMix(i);repaint();});
+        addChildComponent(mixBrowser);mixBrowser.onChange=[this]{mixChoice=juce::jlimit(1,7,mixBrowser.getSelectedId());populateMixBrowser();};
+        button(mixRecall,"",[this]{if(mixChoice<=3)proc.recallFactoryMix(mixChoice-1);else proc.recallUserMix(mixChoice-4);repaint();});
+        button(mixSave,"",[this]{if(mixChoice>=4)proc.saveUserMix(mixChoice-4);populateMixBrowser();});
+        populateMixBrowser();
         setup(velocity,juce::Slider::LinearHorizontal);velocity.setRange(1,127,1);velocity.setValue(100);velocity.setTextBoxStyle(juce::Slider::TextBoxRight,false,48,20);
         for(int i=0;i<8;++i){setup(demo[i],juce::Slider::RotaryHorizontalVerticalDrag);demo[i].setRange(0,100,1);demo[i].setEnabled(false);}
         for(int i=0;i<4;++i){button(grooves[i],grooveNames[i],[this,i]{currentGroove=i;refresh();});button(fx[i],"",[this,i]{currentFx=i;refresh();});}
@@ -240,7 +244,7 @@ public:
         // Mixer bank visibility and exact control geometry, both languages / sizes.
         for(bool lang:{false,true})for(int width:widths)for(int b:{0,1}){
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=3;bank=b;refresh();
-            std::vector<juce::Component*> controls{&bus,&bankButton,&mixPresets[0],&mixPresets[1],&mixPresets[2]};
+            std::vector<juce::Component*> controls{&bus,&bankButton,&mixBrowser,&mixRecall,&mixSave};
             for(int i=0;i<16;++i){
                 const bool expected=i/8==b;
                 for(auto* c:std::array<juce::Component*,4>{&faders[i],&pans[i],&mutes[i],&solos[i]}){
@@ -351,6 +355,10 @@ private:
     juce::Slider master,bus,velocity,midiMap,layerMin;int layerIndex=0,lastImportState=-2,lastLayerSlot=-1;std::array<juce::Slider,8> demo;std::unique_ptr<SA> masterAttach,busAttach;
     juce::TextButton explore,markers,library,openEdit,audition,bankButton,previous,next,loadArt,importZip,importFolder,importSfz,layerPrev,layerNext,rrRotate,settings,addSection,removeSection,leftSection,rightSection;
     std::array<juce::TextButton,3> mixPresets;
+    juce::ComboBox mixBrowser;juce::TextButton mixRecall,mixSave;
+    int mixChoice=1;
+    void populateMixBrowser(){mixBrowser.clear(juce::dontSendNotification);mixBrowser.addItem(tr("Neutre","Neutral"),1);mixBrowser.addItem(tr("Metal précis","Tight metal"),2);mixBrowser.addItem(tr("Rock équilibré","Balanced rock"),3);for(int i=0;i<4;++i)mixBrowser.addItem(tr("Utilisateur ","User ")+juce::String(i+1)+(proc.hasUserMix(i)?"":tr(" (vide)"," (empty)")),i+4);mixBrowser.setSelectedId(mixChoice,juce::dontSendNotification);mixRecall.setEnabled(mixChoice<=3||proc.hasUserMix(mixChoice-4));mixSave.setEnabled(mixChoice>=4);}
+
     juce::ComboBox eqChannel;
     juce::TextButton eqEnable;
     std::array<juce::Slider,3> eqSliders;
@@ -549,7 +557,7 @@ box(g,40,258,282,622);box(g,336,258,931,622);box(g,1282,258,330,622);
         }
         if(page==2){for(int i=0;i<16;++i)show(pads[i],49,310+i*34,220,30);for(int i=0;i<4;++i)show(demo[i],370+i*240,596,90,75);for(int i=0;i<3;++i)show(demo[i+4],433+i*320,766,90,78);
             faders[selected].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(faders[selected],1350,398,95,72);pans[selected].setSliderStyle(juce::Slider::LinearHorizontal);show(pans[selected],1338,550,245,36);show(mutes[selected],1338,685,117,36);show(solos[selected],1465,685,117,36);}
-        if(page==3){for(int i=0;i<3;++i){setButton(mixPresets[i],i==0?tr("Neutre","Neutral"):i==1?tr("Metal précis","Tight metal"):tr("Rock équilibré","Balanced rock"));show(mixPresets[i],760+i*215,268,202,30);}setButton(bankButton,bank?"01 - 08":"09 - 16");bankButton.setTooltip(tr("Afficher les huit autres canaux","Show other eight channels"));show(bankButton,1460,268,138,30);for(int j=0;j<8;++j){int i=j+bank*8,x=51+j*174;faders[i].setTooltip(display(i)+tr(" : volume en dB ; double-clic : 0 dB",": gain in dB; double-click: 0 dB"));pans[i].setTooltip(display(i)+tr(" : panoramique ; double-clic : centre",": pan; double-click: centre"));mutes[i].setTooltip(display(i)+tr(" : couper le son",": mute"));solos[i].setTooltip(display(i)+tr(" : écouter en solo",": solo"));pans[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(pans[i],x+48,366,70,48);show(mutes[i],x+9,446,70,26);show(solos[i],x+84,446,70,26);faders[i].setSliderStyle(juce::Slider::LinearVertical);show(faders[i],x+13,487,65,317);}show(bus,1455,487,100,317);}
+        if(page==3){populateMixBrowser();show(mixBrowser,760,268,315,30);setButton(mixRecall,tr("Charger","Load"));show(mixRecall,1090,268,145,30);setButton(mixSave,tr("Sauver","Save"));show(mixSave,1250,268,145,30);setButton(bankButton,bank?"01 - 08":"09 - 16");bankButton.setTooltip(tr("Afficher les huit autres canaux","Show other eight channels"));show(bankButton,1460,268,138,30);for(int j=0;j<8;++j){int i=j+bank*8,x=51+j*174;faders[i].setTooltip(display(i)+tr(" : volume en dB ; double-clic : 0 dB",": gain in dB; double-click: 0 dB"));pans[i].setTooltip(display(i)+tr(" : panoramique ; double-clic : centre",": pan; double-click: centre"));mutes[i].setTooltip(display(i)+tr(" : couper le son",": mute"));solos[i].setTooltip(display(i)+tr(" : écouter en solo",": solo"));pans[i].setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);show(pans[i],x+48,366,70,48);show(mutes[i],x+9,446,70,26);show(solos[i],x+84,446,70,26);faders[i].setSliderStyle(juce::Slider::LinearVertical);show(faders[i],x+13,487,65,317);}show(bus,1455,487,100,317);}
         if(page==4){for(int i=0;i<4;++i){setButton(fx[i],fxName(i),currentFx==i);show(fx[i],58,358+i*57,248,49);}
             if(currentFx==0){
                 eqChannel.clear(juce::dontSendNotification);
