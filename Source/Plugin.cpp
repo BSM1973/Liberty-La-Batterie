@@ -2805,6 +2805,24 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         send->setValueNotifyingHost(0.f);p.prepareToPlay(48000,64);
         check(fxOK,"mixer actual post-fader send wet return at 250 ms retains dry signal");
         }
+        {
+            auto change=[&](const juce::String& key,float value){auto* parameter=p.state.getParameter(key);parameter->setValueNotifyingHost(parameter->convertTo0to1(value));};
+            change(id("eqOn",1),1.f);change(id("eqGain",1),6.f);change(id("send",1),.5f);
+            p.prepareToPlay(48000,64);hit(38,127,0);
+            lb::mixer::PeakEq expected;expected.configure(48000,1000,6,1);
+            const float first=expected.process(0,.25f);
+            bool combined=std::abs(audio.getSample(0,0)-first)<1e-5f;
+            juce::AudioBuffer<float> tail(2,12000);juce::MidiBuffer empty;
+            p.processBlock(tail,empty);
+            combined=combined&&std::abs(tail.getSample(0,11936)-first*.5f)<1e-5f;
+            juce::MemoryBlock state;p.getStateInformation(state);
+            auto copy=std::make_unique<Processor>(root);copy->setStateInformation(state.getData(),static_cast<int>(state.getSize()));copy->prepareToPlay(48000,64);
+            juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);copy->processBlock(audio,note);
+            combined=combined&&std::abs(audio.getSample(0,0)-first)<1e-5f;
+            copy->processBlock(tail,empty);combined=combined&&std::abs(tail.getSample(0,11936)-first*.5f)<1e-5f;
+            change(id("eqOn",1),0.f);change(id("eqGain",1),0.f);change(id("send",1),0.f);p.prepareToPlay(48000,64);
+            check(combined,"mixer combined actual EQ to send return and new-instance state recall PCM");
+        }
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
