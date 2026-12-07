@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MultiMicTake.h"
+#include "Mixer0410.h"
 #include "MultiMicImport.h"
 #include "MultiMicVoice.h"
 #include "MultiMicStream.h"
@@ -1028,6 +1029,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            lb::mixer::DelayReturn fx;bool good=fx.prepare(48000,1);
+            for(int n=0;n<=96;++n){auto y=fx.process(n==0?1.f:0.f,n==0?.5f:0.f,.5f,.5f,1.f);
+                const float expected=n==48?.5f:n==96?.25f:0.f;
+                good=good&&y[0]==expected&&y[1]==expected*.5f;}
+            good=good&&!fx.prepare(48000,0);
+            check(good,"mixer send return wet delay timing stereo feedback and invalid preparation");
+        }
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
