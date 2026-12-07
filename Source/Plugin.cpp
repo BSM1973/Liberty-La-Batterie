@@ -622,6 +622,37 @@ public:
         if(index==2){preset.gain[0]=-4.f;preset.gain[1]=-3.f;preset.gain[2]=-4.f;for(int i=3;i<8;++i)preset.gain[i]=-2.f;preset.master=-3.f;}
         return recallMixerPreset(preset);
     }
+    // Four user slots are session-local and serialized with the existing APVTS state.
+    bool hasUserMix(int index) const{
+        if(index<0||index>=4)return false;
+        auto list=state.state.getChildWithName("MixerUserPresets");
+        return list.isValid()&&list.getChildWithName("Slot"+juce::String(index)).isValid();
+    }
+    bool saveUserMix(int index){
+        if(index<0||index>=4)return false;
+        auto list=state.state.getOrCreateChildWithName("MixerUserPresets",nullptr);
+        auto slot=list.getOrCreateChildWithName("Slot"+juce::String(index),nullptr);
+        auto value=captureMixerPreset();slot.setProperty("master",value.master,nullptr);
+        for(int i=0;i<slots;++i){
+            slot.setProperty(id("gain",i),value.gain[i],nullptr);slot.setProperty(id("pan",i),value.pan[i],nullptr);
+            slot.setProperty(id("mute",i),value.mute[i],nullptr);slot.setProperty(id("solo",i),value.solo[i],nullptr);
+        }
+        return true;
+    }
+    bool recallUserMix(int index){
+        if(!hasUserMix(index))return false;
+        auto slot=state.state.getChildWithName("MixerUserPresets").getChildWithName("Slot"+juce::String(index));
+        if(!slot.hasProperty("master"))return false;
+        MixerPreset value{};value.master=static_cast<float>(slot.getProperty("master"));
+        for(int i=0;i<slots;++i){
+            for(const auto* key:{"gain","pan","mute","solo"})if(!slot.hasProperty(id(key,i)))return false;
+            value.gain[i]=static_cast<float>(slot.getProperty(id("gain",i)));
+            value.pan[i]=static_cast<float>(slot.getProperty(id("pan",i)));
+            value.mute[i]=static_cast<bool>(slot.getProperty(id("mute",i)));
+            value.solo[i]=static_cast<bool>(slot.getProperty(id("solo",i)));
+        }
+        return recallMixerPreset(value);
+    }
     void getStateInformation(juce::MemoryBlock& b)override{
         auto tree=state.copyState();auto old=tree.getChildWithName("BankEdits");if(old.isValid())tree.removeChild(old,nullptr);
         {const juce::ScopedLock lock(getCallbackLock());juce::ValueTree edits("BankEdits");edits.setProperty("source",activeSource,nullptr);
@@ -2736,6 +2767,14 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         presetOK=presetOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
         presetOK=presetOK&&!p.recallFactoryMix(3)&&p.recallMixerPreset(initial);
         check(presetOK,"mixer factory preset recall real PCM and invalid preset rejection");
+        bool userOK=!p.recallUserMix(0)&&p.recallFactoryMix(1)&&p.saveUserMix(0)&&p.recallFactoryMix(0)&&p.recallUserMix(0);
+        hit(38,127);userOK=userOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
+        juce::MemoryBlock stored;p.getStateInformation(stored);
+        auto restoredMix=std::make_unique<Processor>(root);restoredMix->setStateInformation(stored.getData(),static_cast<int>(stored.getSize()));restoredMix->prepareToPlay(48000,64);
+        userOK=userOK&&restoredMix->hasUserMix(0)&&restoredMix->recallFactoryMix(0)&&restoredMix->recallUserMix(0);
+        juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),5);restoredMix->processBlock(audio,note);
+        userOK=userOK&&approximatelyEqual(audio.getSample(0,5),.25f*juce::Decibels::decibelsToGain(-4.f));
+        p.recallMixerPreset(initial);check(userOK,"mixer user preset snapshot and host state roundtrip PCM");
     }
     {Processor empty(root.getChildFile("missing"));empty.prepareToPlay(44100,64);juce::AudioBuffer<float> audio(2,64);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);empty.processBlock(audio,midi);check(empty.loaded()==0&&audio.getMagnitude(0,64)==0.f,"empty library safe and silent");}
     {
