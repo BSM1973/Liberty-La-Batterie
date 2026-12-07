@@ -56,6 +56,16 @@ inline bool validRoutes(const Routes& routes) noexcept {
             return false;
     return true;
 }
+// Stereo width applies to the routed stereo signal, not to the source file.
+// Width 0 = mono mid, 1 = identity, 2 = doubled side. Polarity reverses both sides.
+inline bool stereoControl(const Matrix& input,float width,bool invert,Matrix& output) noexcept {
+    if(!std::isfinite(width)||width<0.f||width>2.f)return false;
+    const float a=(1.f+width)*.5f,b=(1.f-width)*.5f,sign=invert?-1.f:1.f;
+    Matrix next{sign*(a*input.ll+b*input.rl),sign*(a*input.lr+b*input.rr),
+                sign*(b*input.ll+a*input.rl),sign*(b*input.lr+a*input.rr)};
+    if(!std::isfinite(next.ll)||!std::isfinite(next.lr)||!std::isfinite(next.rl)||!std::isfinite(next.rr))return false;
+    output=next;return true;
+}
 // Prototype kernel; fixed memory, no locks, no allocation. Caller supplies aligned frames.
 inline Frame mixFrame(const Frames& inputs,const Routes& routes,std::size_t count) noexcept {
     Frame out{};

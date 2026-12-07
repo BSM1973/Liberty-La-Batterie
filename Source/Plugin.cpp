@@ -1028,6 +1028,21 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            Matrix identity{1.f,0.f,0.f,1.f},matrix{};
+            Frames x{};x[0]={.75f,.25f};Routes r{};
+            bool good=stereoControl(identity,1.f,false,r[0]);auto y=mixFrame(x,r,1);
+            good=good&&y.left==.75f&&y.right==.25f;
+            good=good&&stereoControl(identity,0.f,false,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==.5f&&y.right==.5f;
+            good=good&&stereoControl(identity,2.f,true,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==-1.f&&y.right==0.f;
+            good=good&&stereoControl(identity,1.f,true,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==-.75f&&y.right==-.25f;
+            good=good&&!stereoControl(identity,3.f,false,r[0])&&r[0].ll==-1.f;
+            check(good,"mixer polarity stereo width identity mono wide invalid rollback");
+        }
+
         auto bad=take;bad.stems[1].role=Role::closePrimary;
         check(validate(bad)==Status::duplicateRole,"multimic duplicate role rejected");
         bad=take;bad.stems[1].frames=511;
