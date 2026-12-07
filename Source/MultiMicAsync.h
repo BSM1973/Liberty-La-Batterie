@@ -136,6 +136,8 @@ public:
     }
     // External service is exclusive to the one shared disk worker.
     bool usesSharedWorker() const noexcept{return externalWorker;}
+    // Audio owner only, with no active voices; disk worker never reads routes.
+    bool replaceRoutes(const Routes& value) noexcept {if(!validRoutes(value))return false;routes=value;return true;}
     bool nextDeadline(std::uint64_t& due) const noexcept {
         if(!externalWorker||length()<=attackCount)return false;
         bool found=false;due=std::numeric_limits<std::uint64_t>::max();
