@@ -516,7 +516,7 @@ jobs:
   multimic_multirate:
     name: Multimic 60 s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
     needs: build
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-multirate]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-multirate]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041866-multimic-cache-qualification')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -561,7 +561,7 @@ jobs:
   multimic_cache_comparison:
     name: Multimic cache 12 / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
     needs: build
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-cache]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-cache]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041866-multimic-cache-qualification')
     strategy:
       fail-fast: false
       max-parallel: 4
