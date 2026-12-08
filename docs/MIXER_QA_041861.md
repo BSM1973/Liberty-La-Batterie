@@ -1,0 +1,3 @@
+# v0.4.18.6.1 ARM dual accumulator candidate
+
+Baseline 48033231080: Windows 337500 callbacks over 3600.001 s, zero misses and underruns. macOS stopped at block 11689 with one 11.354375 ms callback (10.6667 ms budget); slowest mix 11.025042 ms, no main-test underruns or read errors. Experimental multimic preliminary paced test reported 2656 underrun voice frames. Missing Metal artwork remains open. Hypothesis only: reduce repeated source PCM loads in the ARM unity-rate path; retain master and channel accumulation order and existing acceptance thresholds. Windows fallback unchanged. Compare identical long audit against exact baseline rerun; no release approval or MAIN merge.
