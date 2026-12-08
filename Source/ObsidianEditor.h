@@ -197,7 +197,7 @@ public:
         // The offscreen audit has no DAW host to show the editor.
         setVisible(true);
         setInterceptsMouseClicks(true,true);
-        const std::array<int,2> widths{1324,1040};
+        const std::array<int,3> widths{1324,1040,1655};
         for(bool lang:{false,true})for(int width:widths){
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));
             for(int i=0;i<9;++i){
@@ -236,7 +236,7 @@ public:
             for(int j=0;j<i;++j)if(hits[i].getBounds().intersects(hits[j].getBounds())){ok=false;report+="Hit control overlap "+juce::String(i+1)+" / "+juce::String(j+1)+"\n";}
         }
         }
-        report+="16 hit callbacks and component hit-test routing checked at both widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
+        report+="16 hit callbacks and component hit-test routing checked at three widths, both languages, markers on/off (not physical mouse or acoustic test)\n";
         // Mixer bank visibility and exact control geometry, both languages / sizes.
         for(bool lang:{false,true})for(int width:widths)for(int b:{0,1}){
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=3;bank=b;refresh();
@@ -254,7 +254,7 @@ public:
             }
         }
         bank=0;refresh();
-        report+="Mixer two-bank visibility and interactive control geometry checked at two widths and both languages.\n";
+        report+="Mixer two-bank visibility and interactive control geometry checked at three widths and both languages.\n";
         for(bool lang:{false,true})for(int width:widths){
             english=lang;setSize(width,juce::roundToInt(width*double(H)/W));page=4;currentFx=0;refresh();
             for(auto* c:std::array<juce::Component*,2>{&eqChannel,&eqEnable})if(!c->isVisible()||!getLocalBounds().contains(c->getBounds())){ok=false;report+="FX control geometry FAIL\n";}
@@ -303,7 +303,7 @@ public:
                 ok=false;report+="CONSTRAINED RESIZE ERROR "+juce::String(width)+"\n";
             }
         }
-        report+="Resize grip visibility and hit target checked for 36 snapshots; constrained resize checked at three sizes (offscreen, not host drag).\n";
+        report+="Resize grip visibility and hit target checked for 54 snapshots; constrained resize checked at three sizes (offscreen, not host drag).\n";
         for(int i=0;i<16;++i){if(hit[i].x<=0||hit[i].x>=1||hit[i].y<=0||hit[i].y>=1){ok=false;report+="Invalid hit position\n";}for(int j=0;j<i;++j)if(hit[i].getDistanceFrom(hit[j])<.025f){ok=false;report+="Overlapping hit centers\n";}}
         // Test resource lookup using a disposable bundle layout and a tiny image.
         // This fixture is not the Metal artwork and is never distributed.
