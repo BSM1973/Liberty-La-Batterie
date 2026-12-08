@@ -433,7 +433,7 @@ jobs:
     name: Endurance 60 min (${{ matrix.os }})
     needs: build
     # Never certify a different binary or launch endurance after a failed fast matrix.
-    if: inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]'))
+    if: inputs.extended_audio_audit == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[stream-certification]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-04186-stream-endurance')
     strategy:
       fail-fast: false
       matrix:
