@@ -251,8 +251,11 @@ public:
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
-                frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
+            // At unity or higher source-rate steps, ceil(lookahead / step) cannot
+            // exceed the integer lookahead. Avoid redundant division and ceil.
+            const double step=voices[v].cursor.step;
+            const int adaptive=lookahead>0&&step<1.?std::min(32768,std::max(horizon,
+                frames+static_cast<int>(std::ceil(lookahead/step)))):horizon;
             if(adaptive==frames)future[v]=current[v];
             else future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
             if(future[v].valid&&lookahead>0){
