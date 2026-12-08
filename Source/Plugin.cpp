@@ -300,7 +300,7 @@ public:
     }
     std::uint64_t auditCoefficientUpdates=0,auditCoefficientHits=0;
     std::uint64_t auditReadyHits=0,auditReadyScans=0;
-    struct RenderTrace{std::uint64_t voiceNs=0,mixNs=0,setupNs=0,lookupNs=0;int voice=-1,mixVoice=-1,setupVoice=-1,lookupVoice=-1,streamId=-1,position=-1,span=0;bool streamed=false;};
+    struct RenderTrace{std::uint64_t voiceNs=0,mixNs=0,setupNs=0,lookupNs=0,clearNs=0,voiceLoopNs=0,eqNs=0,compNs=0,returnNs=0,routeNs=0,meterNs=0;int voice=-1,mixVoice=-1,setupVoice=-1,lookupVoice=-1,streamId=-1,position=-1,span=0;bool streamed=false;};
     RenderTrace auditTrace{},lateTrace{};
 #endif
     static constexpr std::uint64_t cacheBytes=std::uint64_t(voiceCount)*pagesPerVoice*(pageFrames+1)*2*sizeof(float);
@@ -479,7 +479,15 @@ public:
     }
     void renderMeteredChunk(juce::AudioBuffer<float>& b,int begin,int end){
         if(end<=begin||end-begin>512)return;
+#if defined(LB_VISUAL_AUDIT)
+        auto phaseStart=std::chrono::steady_clock::time_point{};
+        if(auditDetailed)phaseStart=std::chrono::steady_clock::now();
+        auto phase=[&](std::uint64_t& total){if(auditDetailed){const auto now=std::chrono::steady_clock::now();total+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now-phaseStart).count());phaseStart=now;}};
+#endif
         for(auto& channel:*mixerScratch)for(auto& side:channel)std::fill_n(side.data(),end-begin,0.f);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.clearNs);
+#endif
         const bool offline=isNonRealtime();
         std::array<bool,slots> soloed{};bool anySolo=false;
         for(int i=0;i<slots;++i){soloed[i]=solo[i]->load(std::memory_order_relaxed)>0.5f;anySolo|=soloed[i];}
@@ -616,7 +624,25 @@ public:
         auditMixed+=mixedFrames;
 #endif
         if(mixedFrames)vectorMixedFrames.fetch_add(mixedFrames,std::memory_order_relaxed);
-        processMixerInsert(b,begin,end);processMixerCompressor(b,begin,end);processMixerReturn(b,begin,end);routeMixerOutputs(b,begin,end);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.voiceLoopNs);
+#endif
+        processMixerInsert(b,begin,end);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.eqNs);
+#endif
+        processMixerCompressor(b,begin,end);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.compNs);
+#endif
+        processMixerReturn(b,begin,end);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.returnNs);
+#endif
+        routeMixerOutputs(b,begin,end);
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.routeNs);
+#endif
         const float decay=static_cast<float>(2.0*(end-begin)/rate);
         for(int i=0;i<slots;++i)for(int ch=0;ch<2;++ch){
             const auto peak=juce::FloatVectorOperations::findMinAndMax((*mixerScratch)[i][ch].data(),end-begin);
@@ -624,6 +650,9 @@ public:
             auto& target=mixerChannelPeaks[i][ch];
             target.store(std::max(std::isfinite(magnitude)?magnitude:0.f,std::max(0.f,target.load(std::memory_order_relaxed)-decay)),std::memory_order_relaxed);
         }
+#if defined(LB_VISUAL_AUDIT)
+        phase(auditTrace.meterNs);
+#endif
     }
     void render(juce::AudioBuffer<float>& b,int begin,int end){
         for(int at=begin;at<end;){const int next=at+std::min(512,end-at);renderMeteredChunk(b,at,next);at=next;}
@@ -3589,6 +3618,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             report+="mixer coefficient cache: updates="+juce::String((juce::int64)disk.auditCoefficientUpdates)+" hits="+juce::String((juce::int64)disk.auditCoefficientHits)+"\n";
             report+="ready-page lookup: hint hits="+juce::String((juce::int64)disk.auditReadyHits)+" scans="+juce::String((juce::int64)disk.auditReadyScans)+"\n";
             report+="late render trace: slowest voice="+juce::String(disk.lateTrace.voice)+" voice ns="+juce::String((juce::int64)disk.lateTrace.voiceNs)+" slowest mix voice="+juce::String(disk.lateTrace.mixVoice)+" mix ns="+juce::String((juce::int64)disk.lateTrace.mixNs)+" stream ID="+juce::String(disk.lateTrace.streamId)+" source frame="+juce::String(disk.lateTrace.position)+" span="+juce::String(disk.lateTrace.span)+" streamed PCM="+juce::String(disk.lateTrace.streamed?1:0)+" setup voice="+juce::String(disk.lateTrace.setupVoice)+" setup ns="+juce::String((juce::int64)disk.lateTrace.setupNs)+" lookup voice="+juce::String(disk.lateTrace.lookupVoice)+" lookup ns="+juce::String((juce::int64)disk.lateTrace.lookupNs)+"\n";
+            report+="late mixer phase totals ns: clear="+juce::String((juce::int64)disk.lateTrace.clearNs)+" voices="+juce::String((juce::int64)disk.lateTrace.voiceLoopNs)+" eq="+juce::String((juce::int64)disk.lateTrace.eqNs)+" comp="+juce::String((juce::int64)disk.lateTrace.compNs)+" return="+juce::String((juce::int64)disk.lateTrace.returnNs)+" route="+juce::String((juce::int64)disk.lateTrace.routeNs)+" meters="+juce::String((juce::int64)disk.lateTrace.meterNs)+"\n";
             report+="deadline diagnostics: wall ns sum="+juce::String((juce::int64)disk.deadlineWallNs.load())+" thread CPU ns sum="+juce::String((juce::int64)disk.deadlineThreadCpuNs.load())+" measured late callbacks="+juce::String((juce::int64)disk.deadlineCpuMeasured.load())+" lock wait ns sum="+juce::String((juce::int64)disk.deadlineLockWaitNs.load())+" MIDI phase ns sum="+juce::String((juce::int64)disk.deadlineMidiNs.load())+" render phase ns sum="+juce::String((juce::int64)disk.deadlineRenderNs.load())+"\n";
         }
     }
