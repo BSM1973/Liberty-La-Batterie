@@ -203,6 +203,10 @@ public:
         }
         ++dropped;return false; // no implicit stealing
     }
+    // Quiescent audio owner only. Do not abruptly change an active tail.
+    bool setStrikeRoutes(std::size_t index,const Routes& value,int ramp=0) noexcept {
+        return index<count&&live(index)&&strikes[index]->replaceRoutes(value,ramp);
+    }
     // Single audio-owner block snapshot, not a per-microphone mixer.
     bool setStrikeGain(std::size_t index,float left,float right,int smoothingFrames=0) noexcept {
         if(index>=count||!live(index)||!std::isfinite(left)||!std::isfinite(right)||left<0.f||right<0.f)return false;
@@ -247,8 +251,11 @@ public:
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
-                frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
+            // At unity or higher source-rate steps, ceil(lookahead / step) cannot
+            // exceed the integer lookahead. Avoid redundant division and ceil.
+            const double step=voices[v].cursor.step;
+            const int adaptive=lookahead>0&&step<1.?std::min(32768,std::max(horizon,
+                frames+static_cast<int>(std::ceil(lookahead/step)))):horizon;
             if(adaptive==frames)future[v]=current[v];
             else future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
             if(future[v].valid&&lookahead>0){
@@ -321,7 +328,7 @@ public:
             c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
             if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
-        for(std::size_t i=0;i<count;++i)if(outputGains[i].remaining>0)outputGains[i].advance(frames);
+        for(std::size_t i=0;i<count;++i){if(outputGains[i].remaining>0)outputGains[i].advance(frames);if(live(i))strikes[i]->advanceRoutes(frames);}
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
