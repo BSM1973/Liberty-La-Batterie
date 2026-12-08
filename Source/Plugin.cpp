@@ -367,6 +367,12 @@ public:
     // Only the native audit executable can install this alternate path.
     // No production parameter, state serialization or public UI switch.
     std::unique_ptr<lb::multimic::ExperimentalPlayer> auditMultimic;
+    // Audit-only control-thread entry. Serialize with processBlock using the existing
+    // callback lock; never publish partial group matrices to the audio owner.
+    bool auditSetMicrophoneMix(const lb::multimic::MicMix& value){
+        const juce::ScopedLock lock(getCallbackLock());
+        return auditMultimic&&auditMultimic->setMicrophoneMix(value);
+    }
     bool auditInstallMultimic(const std::vector<lb::multimic::IndexedTake>& takes,
         const lb::multimic::Routes& routes,juce::AudioFormatManager& formats,
         bool expanded,int attack=65536,int page=16384,std::uint64_t budget=256ull*1024*1024){
@@ -1227,6 +1233,68 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         take.stems[1]={Role::overheadLeft,1,48000.,512,0};
         take.stems[2]={Role::roomRight,1,48000.,512,0};
         check(validate(take)==Status::valid,"multimic aligned strike metadata");
+        {
+            Routes base{},mixed{};base[0]={1.f,0.f,1.f,0.f};base[1]={1.f,0.f,0.f,0.f};base[2]={0.f,0.f,1.f,0.f};
+            MicMix c{};c[0].gain=.5f;c[1].mute=true;c[2].solo=true;
+            Frames inputs{};inputs[0]={.5f,0.f};inputs[1]={.25f,0.f};inputs[2]={.125f,0.f};
+            bool good=makeMicMixRoutes(take,base,c,mixed);
+            auto out=mixFrame(inputs,mixed,take.count);
+            good=good&&out.left==0.f&&out.right==.125f;
+            c[2].solo=false;good=good&&makeMicMixRoutes(take,base,c,mixed);
+            out=mixFrame(inputs,mixed,take.count);good=good&&out.left==.25f&&out.right==.375f;
+            c[0].gain=-1.f;good=good&&!makeMicMixRoutes(take,base,c,mixed)&&mixed[0].ll==.5f;
+            check(good,"mixer microphone role gain mute solo and invalid rollback");
+        }
+
+        {
+            Matrix identity{1.f,0.f,0.f,1.f},matrix{};
+            Frames x{};x[0]={.75f,.25f};Routes r{};
+            bool good=stereoControl(identity,1.f,false,r[0]);auto y=mixFrame(x,r,1);
+            good=good&&y.left==.75f&&y.right==.25f;
+            good=good&&stereoControl(identity,0.f,false,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==.5f&&y.right==.5f;
+            good=good&&stereoControl(identity,2.f,true,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==-1.f&&y.right==0.f;
+            good=good&&stereoControl(identity,1.f,true,r[0]);y=mixFrame(x,r,1);
+            good=good&&y.left==-.75f&&y.right==-.25f;
+            good=good&&!stereoControl(identity,3.f,false,r[0])&&r[0].ll==-1.f;
+            check(good,"mixer polarity stereo width identity mono wide invalid rollback");
+        }
+
+
+        {
+            Frame direct{.5f,-.5f},spill{.25f,.125f},out{};
+            bool good=combineBleed(direct,spill,true,0.f,out)&&out.left==.5f&&out.right==-.5f;
+            good=good&&combineBleed(direct,spill,true,.5f,out)&&out.left==.625f&&out.right==-.4375f;
+            good=good&&combineBleed(direct,spill,true,1.f,out)&&out.left==.75f&&out.right==-.375f;
+            good=good&&!combineBleed(direct,spill,false,0.f,out)&&out.left==.75f;
+            good=good&&!combineBleed(direct,spill,true,-1.f,out)&&!combineBleed(direct,spill,true,std::numeric_limits<float>::quiet_NaN(),out);
+            check(good,"mixer isolated bleed zero half unity and unavailable isolation rejection");
+        }
+
+
+        {
+            MixerBusFrame out{};MixerBusMask enabled{};enabled[0]=enabled[1]=enabled[16]=true;
+            bool good=routeMixerFrame(out,enabled,0,{.5f,.25f})&&routeMixerFrame(out,enabled,0,{.25f,.125f});
+            good=good&&routeMixerFrame(out,enabled,1,{.125f,-.5f})&&routeMixerFrame(out,enabled,16,{-.25f,.75f});
+            good=good&&out[0].left==.75f&&out[0].right==.375f&&out[1].left==.125f&&out[1].right==-.5f&&out[16].left==-.25f&&out[16].right==.75f;
+            good=good&&!routeMixerFrame(out,enabled,2,{1.f,1.f})&&!routeMixerFrame(out,enabled,-1,{1.f,1.f})&&!routeMixerFrame(out,enabled,17,{1.f,1.f});
+            good=good&&!routeMixerFrame(out,enabled,0,{std::numeric_limits<float>::quiet_NaN(),0.f})&&out[0].left==.75f&&out[2].left==0.f;
+            check(good,"mixer bus accumulation separation disabled invalid routing");
+        }
+        {
+            Routes raw{},mixed{};raw[0]={1.f,0.f,1.f,0.f};raw[1]={1.f,0.f,0.f,0.f};raw[2]={0.f,0.f,1.f,0.f};
+            MicMix controls{};controls[0].gain=.5f;controls[1].mute=true;
+            bool good=makeMicMixRoutes(take,raw,controls,mixed);
+            good=good&&stereoControl(mixed[0],1.f,true,mixed[0]);
+            Frames source{};source[0]={.5f,0.f};source[1]={.25f,0.f};source[2]={.125f,0.f};
+            auto signal=mixFrame(source,mixed,take.count);
+            Frame withBleed{};good=good&&combineBleed(signal,{.125f,.25f},true,.5f,withBleed);
+            MixerBusFrame outputs{};MixerBusMask enabled{};enabled[3]=true;
+            good=good&&routeMixerFrame(outputs,enabled,3,withBleed);
+            check(good&&outputs[3].left==-.1875f&&outputs[3].right==0.f&&outputs[0].left==0.f,"mixer consolidated microphone polarity isolated bleed and bus signal path");
+        }
+
         {
             lb::mixer::PeakEq eq;lb::mixer::Compressor comp;
             bool good=eq.configure(48000,1000,0,1)&&eq.configure(48000,1000,12,1);
@@ -2448,6 +2516,29 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 hit(38,40);soloPCM=soloPCM&&equals(.0625f*40.f/127.f,.125f*40.f/127.f);
                 set("mute",1,1.f);hit(38,40);soloPCM=soloPCM&&equals(0.f,0.f);
                 set("solo",1,0.f);set("mute",1,0.f);
+                {
+                    using namespace lb::multimic;
+                    MicMix allMuted{};for(auto& channel:allMuted)channel.mute=true;
+                    bool good=p.auditSetMicrophoneMix(allMuted);
+                    hit(36,127);good=good&&equals(0.f,0.f);
+                    good=good&&p.auditSetMicrophoneMix(MicMix{});
+                    hit(36,127);good=good&&equals(.375f,.25f);
+                    MicMix inverted{};for(auto& channel:inverted)channel.invert=true;
+                    good=good&&p.auditSetMicrophoneMix(inverted);
+                    hit(36,127);good=good&&equals(-.375f,-.25f);
+                    MicMix mono{};for(auto& channel:mono)channel.width=0.f;
+                    good=good&&p.auditSetMicrophoneMix(mono);
+                    hit(36,127);good=good&&equals(.3125f,.3125f);
+                    good=good&&p.auditSetMicrophoneMix(MicMix{});
+                    check(good,"mixer actual experimental microphone mute polarity width and restore");
+                    audio.setSize(2,32);hit(36,127);
+                    bool liveOK=p.auditMultimic->activeVoices()>0&&p.auditSetMicrophoneMix(allMuted);
+                    midi.clear();p.processBlock(audio,midi);
+                    liveOK=liveOK&&std::abs(audio.getSample(0,0)-.375f)<2e-6f&&std::abs(audio.getSample(0,31)-.375f*(1.f-31.f/480.f))<2e-6f;
+                    audio.setSize(2,128);p.processBlock(audio,midi);
+                    liveOK=liveOK&&p.auditMultimic->activeVoices()==0&&p.auditSetMicrophoneMix(MicMix{});
+                    check(liveOK,"mixer actual live microphone mute ramp retains active tail");
+                }
                 // Retain original exact hard-mute contract as an explicit
                 // zero-duration test, then qualify the new smoothed mode.
                 p.auditMultimic->setSmoothingFrames(0);
