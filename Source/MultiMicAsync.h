@@ -206,14 +206,32 @@ public:
             // Fixed routes and gains are the common case. Hoist the route/ramp
             // decisions out of the sample loop; preserve per-sample stem order.
             if(routeRemaining<=0&&!ramp){
-                for(int n=0;n<span;++n){
-                    float ml=0.f,mr=0.f;
+                // Fixed stack tiles enable contiguous PCM loads and compiler
+                // SIMD across samples, not across stems. Keep stem summation
+                // order for every output frame; no heap or shared scratch.
+                constexpr int tile=64;
+                for(int at=0;at<span;at+=tile){
+                    const int countInTile=std::min(tile,span-at);
+                    std::array<float,tile> ml{},mr{};
                     for(std::size_t m=0;m<take.count;++m){
-                        const float x=l[m][n],y=r[m]?r[m][n]:0.f;
                         const auto& matrix=routes[m];
-                        ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+                        const auto* x=l[m]+at;
+                        const auto* y=r[m]?r[m]+at:nullptr;
+                        if(y){
+                            for(int n=0;n<countInTile;++n){
+                                ml[n]+=x[n]*matrix.ll+y[n]*matrix.lr;
+                                mr[n]+=x[n]*matrix.rl+y[n]*matrix.rr;
+                            }
+                        }else{
+                            for(int n=0;n<countInTile;++n){
+                                ml[n]+=x[n]*matrix.ll+0.f*matrix.lr;
+                                mr[n]+=x[n]*matrix.rl+0.f*matrix.rr;
+                            }
+                        }
                     }
-                    left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;
+                    for(int n=0;n<countInTile;++n){
+                        left[done+at+n]+=ml[n]*gain;right[done+at+n]+=mr[n]*rightGain;
+                    }
                 }
             }else{
                 for(int n=0;n<span;++n){
