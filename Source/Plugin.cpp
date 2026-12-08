@@ -71,6 +71,22 @@ inline void mixContiguous(float* dst,const float* src,float gain,int count) noex
     juce::FloatVectorOperations::addWithMultiply(dst,src,gain,count);
 #endif
 }
+// Accumulate a PCM span into the master and channel meter scratch with one source load.
+// Independent destinations retain their original FMA order; no new allocation or lock.
+inline void mixContiguousDual(float* dst,float* channel,const float* src,float gain,int count) noexcept {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    const auto g=vdupq_n_f32(gain);int i=0;
+    for(;i+3<count;i+=4){
+        const auto x=vld1q_f32(src+i);
+        vst1q_f32(dst+i,vfmaq_f32(vld1q_f32(dst+i),x,g));
+        vst1q_f32(channel+i,vfmaq_f32(vld1q_f32(channel+i),x,g));
+    }
+    for(;i<count;++i){const float x=src[i]*gain;dst[i]+=x;channel[i]+=x;}
+#else
+    mixContiguous(dst,src,gain,count);
+    mixContiguous(channel,src,gain,count);
+#endif
+}
 }
 class Editor;
 class Processor final : public juce::AudioProcessor {
@@ -537,10 +553,8 @@ public:
 #if defined(LB_VISUAL_AUDIT)
                         const auto mixBegan=auditDetailed?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 #endif
-                        mixContiguous(outL+t,srcL,left,count);
-                        mixContiguous(outR+t,srcR,right,count);
-                        mixContiguous((*mixerScratch)[i][0].data()+t-begin,srcL,left,count);
-                        mixContiguous((*mixerScratch)[i][1].data()+t-begin,srcR,right,count);
+                        mixContiguousDual(outL+t,(*mixerScratch)[i][0].data()+t-begin,srcL,left,count);
+                        mixContiguousDual(outR+t,(*mixerScratch)[i][1].data()+t-begin,srcR,right,count);
 #if defined(LB_VISUAL_AUDIT)
                         if(auditDetailed){
                             const auto ns=(std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-mixBegan).count();
