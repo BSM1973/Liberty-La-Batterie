@@ -203,17 +203,31 @@ public:
                 l[m]=pcm.getReadPointer(0,offset);
                 if(take.stems[m].channels==2)r[m]=pcm.getReadPointer(1,offset);
             }
-            for(int n=0;n<span;++n){
-                float ml=0.f,mr=0.f;
-                for(std::size_t m=0;m<take.count;++m){
-                    const float x=l[m][n],y=r[m]?r[m][n]:0.f;
-                    const auto matrix=routeAt(m,done+n);
-                    ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+            // Fixed routes and gains are the common case. Hoist the route/ramp
+            // decisions out of the sample loop; preserve per-sample stem order.
+            if(routeRemaining<=0&&!ramp){
+                for(int n=0;n<span;++n){
+                    float ml=0.f,mr=0.f;
+                    for(std::size_t m=0;m<take.count;++m){
+                        const float x=l[m][n],y=r[m]?r[m][n]:0.f;
+                        const auto& matrix=routes[m];
+                        ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+                    }
+                    left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;
                 }
-                if(ramp){
-                    left[done+n]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done+n)));
-                    right[done+n]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done+n)));
-                }else{left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;}
+            }else{
+                for(int n=0;n<span;++n){
+                    float ml=0.f,mr=0.f;
+                    for(std::size_t m=0;m<take.count;++m){
+                        const float x=l[m][n],y=r[m]?r[m][n]:0.f;
+                        const auto matrix=routeAt(m,done+n);
+                        ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+                    }
+                    if(ramp){
+                        left[done+n]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done+n)));
+                        right[done+n]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done+n)));
+                    }else{left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;}
+                }
             }
             done+=span;
         }
