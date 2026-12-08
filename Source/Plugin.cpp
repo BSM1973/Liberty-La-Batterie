@@ -176,9 +176,9 @@ public:
     bool sendStarted=false,returnModeKnown=false;
     float reverbMix=0.f;
     void processMixerReturn(juce::AudioBuffer<float>& b,int begin,int end) noexcept {
-        std::array<float,slots> sends{};bool enabled=false;
-        for(int i=0;i<slots;++i){sends[i]=sendParams[i]->load(std::memory_order_relaxed);enabled|=sends[i]>0.f;}
-        if(!enabled&&!sendStarted)return;
+        std::array<float,slots> sends{};std::array<int,slots> active{};int count=0;
+        for(int i=0;i<slots;++i){sends[i]=sendParams[i]->load(std::memory_order_relaxed);if(sends[i]>0.f)active[count++]=i;}
+        if(count==0&&!sendStarted)return;
         sendStarted=true;
         const float level=returnParam->load(std::memory_order_relaxed),feedback=feedbackParam->load(std::memory_order_relaxed);
         const bool useReverb=reverbParam->load(std::memory_order_relaxed)>.5f;
@@ -187,7 +187,7 @@ public:
         auto* l=b.getWritePointer(0,begin);auto* r=b.getWritePointer(1,begin);
         for(int n=0;n<end-begin;++n){
             float left=0.f,right=0.f;
-            for(int i=0;i<slots;++i)if(sends[i]>0.f){left+=(*mixerScratch)[i][0][n]*sends[i];right+=(*mixerScratch)[i][1][n]*sends[i];}
+            for(int k=0;k<count;++k){const int i=active[k];left+=(*mixerScratch)[i][0][n]*sends[i];right+=(*mixerScratch)[i][1][n]*sends[i];}
             // Both effect clocks keep running while the shared return is active.
             // Crossfade the wet paths; the dry signal is never interrupted.
             const auto wet=mixerDelay.process(left,right,1.f,feedback,level);
@@ -2979,17 +2979,18 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             for(double sr:{44100.,48000.,96000.,192000.})for(int block:{32,64,128,256,512}){
                 bench->prepareToPlay(sr,block);
                 juce::AudioBuffer<float> buffer(2,block);juce::MidiBuffer note;note.ensureSize(128);
-                double total=0.,maximum=0.;float peak=0.f;
+                double total=0.,maximum=0.;float peak=0.f;std::array<double,128> timings{};
                 for(int n=0;n<128;++n){
                     note.clear();note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),0);note.addEvent(juce::MidiMessage::noteOn(1,38,(juce::uint8)127),0);
                     const auto begin=std::chrono::steady_clock::now();bench->processBlock(buffer,note);
                     const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
-                    total+=us;maximum=std::max(maximum,us);
+                    total+=us;maximum=std::max(maximum,us);timings[n]=us;finite=finite&&std::isfinite(us)&&us>=0.;
                     for(int ch=0;ch<2;++ch)for(int j=0;j<block;++j){const float x=buffer.getSample(ch,j);finite=finite&&std::isfinite(x);peak=std::max(peak,std::abs(x));}
                 }
                 finite=finite&&peak>0.f;
+                std::sort(timings.begin(),timings.end());
                 const double budget=block*1.e6/sr;
-                report+="MIXER MATRIX rate="+juce::String(sr,0)+" buffer="+juce::String(block)+" callbacks=128 avg_us="+juce::String(total/128.,3)+" max_us="+juce::String(maximum,3)+" budget_us="+juce::String(budget,3)+" mean_budget_pct="+juce::String(100*total/128./budget,3)+" scratch_bytes="+juce::String(static_cast<juce::int64>(sizeof(Processor::MixerScratch)))+" delay_pcm_bytes="+juce::String(static_cast<juce::int64>(bench->mixerDelay.buffer.size()*sizeof(std::array<float,2>)))+" peak="+juce::String(peak,6)+"\n";
+                report+="MIXER MATRIX rate="+juce::String(sr,0)+" buffer="+juce::String(block)+" callbacks=128 avg_us="+juce::String(total/128.,3)+" p95_us="+juce::String(timings[121],3)+" max_us="+juce::String(maximum,3)+" budget_us="+juce::String(budget,3)+" mean_budget_pct="+juce::String(100*total/128./budget,3)+" scratch_bytes="+juce::String(static_cast<juce::int64>(sizeof(Processor::MixerScratch)))+" delay_pcm_bytes="+juce::String(static_cast<juce::int64>(bench->mixerDelay.buffer.size()*sizeof(std::array<float,2>)))+" peak="+juce::String(peak,6)+"\n";
                 ++cases;
             }
             check(finite&&cases==20,"mixer 20-case all inserts enabled offline PCM and timing metrics");
