@@ -609,7 +609,7 @@ jobs:
   matched_cache_strict:
     name: macOS matched cache 6 vs 12 (strict candidate gate)
     needs: build
-    if: github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-041868-matched-cache-optimization' || github.head_ref == 'feature/mixer-0418681-static-route')
+    if: github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-041868-matched-cache-optimization' || github.head_ref == 'feature/mixer-0418681-static-route' || github.head_ref == 'feature/mixer-0418683-native-wake')
     runs-on: macos-15
     timeout-minutes: 30
     steps:

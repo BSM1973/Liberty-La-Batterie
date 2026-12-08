@@ -3830,6 +3830,9 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const int cycle=((duration+3*block+block-1)/block)*block;
             const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds*rate)+cycle-1)/cycle;
             const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
+#if JUCE_MAC
+            const auto machStart=mach_absolute_time();
+#endif
             const auto began=std::chrono::steady_clock::now();
             const auto before=lbAuditProcessMetrics();
             std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
@@ -3838,7 +3841,14 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             std::array<float,512> l{},r{};
             for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
                 const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pos/rate));
+#if JUCE_MAC
+                // Native absolute deadline, as used in the main strict audit.
+                // Keep the original steady-clock deadline and wake metric.
+                const auto target=machStart+static_cast<std::uint64_t>(juce::Time::secondsToHighResolutionTicks(static_cast<double>(pos)/rate));
+                if(mach_absolute_time()<target)mach_wait_until(target);
+#else
                 std::this_thread::sleep_until(due);
+#endif
                 const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
                 wakePeak=std::max(wakePeak,wake);if(wake>block/rate*1.e6)++wakeLate;
                 const int local=static_cast<int>(pos%cycle);
