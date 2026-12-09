@@ -3839,6 +3839,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const auto before=lbAuditProcessMetrics();
             double wall=0.;
             int schedulingResult=-1;
+            bool timerOK=true;
             std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
             double sum=0.,peak=0.,wakePeak=0.;
             std::size_t peakVoices=0;
@@ -3856,11 +3857,33 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 schedulingResult=static_cast<int>(thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,reinterpret_cast<thread_policy_t>(&policy),THREAD_TIME_CONSTRAINT_POLICY_COUNT));
 #elif JUCE_WINDOWS
                 schedulingResult=SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST)!=0?0:1;
+                // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+).
+                // Explicit failure remains a failed certification, never a waiver.
+                HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_MODIFY_STATE|SYNCHRONIZE);
+                timerOK=timer!=nullptr;
 #endif
                 const auto began=std::chrono::steady_clock::now();
             for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
                 const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pos/rate));
+#if JUCE_WINDOWS
+                // Recompute relative wait from unchanged absolute deadline.
+                // No spin, no rebasing and no removal of late-wake accounting.
+                if(timerOK){
+                    auto remaining=due-std::chrono::steady_clock::now();
+                    while(remaining>std::chrono::steady_clock::duration::zero()){
+                        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count();
+                        LARGE_INTEGER relative{};
+                        relative.QuadPart=-std::max<std::int64_t>(1,(ns+99)/100);
+                        if(!SetWaitableTimer(timer,&relative,0,nullptr,nullptr,FALSE)||WaitForSingleObject(timer,INFINITE)!=WAIT_OBJECT_0){
+                            timerOK=false;break;
+                        }
+                        remaining=due-std::chrono::steady_clock::now();
+                    }
+                }
+                if(!timerOK)std::this_thread::sleep_until(due);
+#else
                 std::this_thread::sleep_until(due);
+#endif
                 const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
                 wakePeak=std::max(wakePeak,wake);if(wake>block/rate*1.e6)++wakeLate;
                 const int local=static_cast<int>(pos%cycle);
@@ -3896,12 +3919,15 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 }
             }
                 wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+#if JUCE_WINDOWS
+                if(timer)CloseHandle(timer);
+#endif
             });
             audio.join();
             const auto after=lbAuditProcessMetrics();
             ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
                 engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&maxRss>=minRss;
-            const bool certified=ok&&schedulingResult==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
+            const bool certified=ok&&timerOK&&schedulingResult==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
                 " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
@@ -3923,6 +3949,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " timer_ok="+juce::String(timerOK?1:0)+
                 " scheduling_result="+juce::String(schedulingResult)+
                 " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
             engine.stop();

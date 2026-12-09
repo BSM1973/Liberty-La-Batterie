@@ -657,7 +657,7 @@ jobs:
   short_buffer_strict:
     name: Strict multimic / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
     needs: build
-    if: github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-0418687-strict-short-buffers' || github.head_ref == 'feature/mixer-0418688-native-audio-thread')
+    if: github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-0418687-strict-short-buffers' || github.head_ref == 'feature/mixer-0418688-native-audio-thread' || github.head_ref == 'feature/mixer-0418689-windows-highres-timer')
     strategy:
       fail-fast: false
       max-parallel: 4
