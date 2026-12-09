@@ -516,7 +516,7 @@ jobs:
   multimic_multirate:
     name: Multimic 60 s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
     needs: build
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-multirate]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-multirate]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041866-multimic-cache-qualification')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -561,7 +561,7 @@ jobs:
   multimic_cache_comparison:
     name: Multimic cache 12 / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
     needs: build
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-cache]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[multimic-cache]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041866-multimic-cache-qualification')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -604,4 +604,52 @@ jobs:
           path: |
             multimic-long/multimic-endurance.txt
             multimic-long.log
+          if-no-files-found: warn
+
+  matched_cache_strict:
+    name: macOS matched cache 6 vs 12 (strict candidate gate)
+    needs: build
+    if: github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-041868-matched-cache-optimization' || github.head_ref == 'feature/mixer-0418681-static-route' || github.head_ref == 'feature/mixer-0418682-pcm-tile' || github.head_ref == 'feature/mixer-0418684-request-hints' || github.head_ref == 'feature/mixer-0418685-phase-attribution')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: La-Batterie-v0.3.5.14-macOS-ARM64-audit-runner
+          path: audit-package
+      - name: Restore exact compiled audit executable
+        id: restore
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Matched baseline 6 pages
+        id: baseline
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/LaBatterieVisualAudit --multimic-endurance cache6 600 64 48000 6 | tee cache6.log
+      - name: Matched candidate 12 pages
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/LaBatterieVisualAudit --multimic-endurance cache12 600 64 48000 12 | tee cache12.log
+      - name: Require strict timing and PCM gate for candidate
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        shell: bash
+        run: |
+          test -s cache6/multimic-endurance.txt
+          test -s cache12/multimic-endurance.txt
+          grep -E '^MULTIMIC LONG seconds=600 .*cache_slots=12 .*timing_gate=PASS$' cache12/multimic-endurance.txt
+      - name: Preserve both reports even if strict gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-matched-cache-strict-evidence
+          path: |
+            cache6/multimic-endurance.txt
+            cache12/multimic-endurance.txt
+            cache6.log
+            cache12.log
           if-no-files-found: warn
