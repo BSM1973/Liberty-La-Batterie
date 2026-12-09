@@ -57,6 +57,15 @@ private:
     // Single request-owner hints only. Never authoritative: state and base
     // must match after an acquire load, including after cancellation/reuse.
     std::array<int,16> requestHints{};
+    // Only the single audio/request owner uses this render lookup.
+    // Hints never bypass the release/acquire publication of decoded PCM.
+    const Page* readyPageForRender(std::int64_t base) const noexcept {
+        const auto& cached=pages[requestHints[static_cast<std::size_t>((base/pageSize)&15)]];
+        if(cached.state.load(std::memory_order_acquire)==readySlot&&cached.base==base)return &cached;
+        for(const auto& p:pages)
+            if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base)return &p;
+        return nullptr;
+    }
     int attackCount=0,pageSize=0;
     std::uint64_t bytes=0,epoch=0;
     bool externalWorker=false;
@@ -193,8 +202,7 @@ public:
             int span=total-done;
             if(base>=0){
                 span=static_cast<int>(std::min<std::int64_t>(span,base+pageSize-a));
-                for(const auto& p:pages)
-                    if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
+                page=readyPageForRender(base);
                 if(!page){missing+=static_cast<std::uint64_t>(span);done+=span;continue;}
             }else if(length()>attackCount){
                 span=static_cast<int>(std::min<std::int64_t>(span,attackCount-1-a));
@@ -266,8 +274,7 @@ public:
             if(pos>=static_cast<double>(length()))break;
             const auto a=static_cast<std::int64_t>(pos),base=requiredPage(a);
             const Page* page=nullptr;
-            if(base>=0)for(const auto& p:pages)
-                if(p.state.load(std::memory_order_acquire)==readySlot&&p.base==base){page=&p;break;}
+            if(base>=0)page=readyPageForRender(base);
             const bool available=base<0||page;
             const auto origin=page?base:0;
             // The next source-frame boundary is invariant within this run.
