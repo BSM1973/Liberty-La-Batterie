@@ -3836,6 +3836,26 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const int cycle=((duration+3*block+block-1)/block)*block;
             const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds*rate)+cycle-1)/cycle;
             const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
+            // The test fixture repeats exactly once per cycle. Compute the
+            // identical scalar oracle before the timed audio thread starts.
+            std::vector<std::array<float,2>> oracle(static_cast<std::size_t>(cycle/block));
+            for(int local=0;local<cycle;local+=block){
+            float el=0.f,er=0.f;
+            const int i=local+block/2;
+            for(int v=0;v<64;++v){
+                const double position=(i-(v/16)*block)*step;
+                if(position<0.||position>=length)continue;
+                const int a=static_cast<int>(position),z=std::min(a+1,length-1);
+                const float fraction=static_cast<float>(position-a);
+                for(int mic=0;mic<7;++mic){
+                    const float x=static_cast<float>(((a+v*3+mic*5)%17)-8)/32768.f;
+                    const float y=static_cast<float>(((z+v*3+mic*5)%17)-8)/32768.f;
+                    const float value=x+(y-x)*fraction;
+                    if(mic%2==0)el+=value;else er+=value;
+                }
+            }
+                oracle[static_cast<std::size_t>(local/block)]={el,er};
+            }
             const auto before=lbAuditProcessMetrics();
             double wall=0.;
             int schedulingResult=-1;
@@ -3897,20 +3917,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
                 // Sample one deterministic frame each block. Full PCM equivalence
                 // remains covered by the short native reference matrix.
-                float el=0.f,er=0.f;
-                const int i=local+block/2;
-                for(int v=0;v<64;++v){
-                    const double position=(i-(v/16)*block)*step;
-                    if(position<0.||position>=length)continue;
-                    const int a=static_cast<int>(position),z=std::min(a+1,length-1);
-                    const float fraction=static_cast<float>(position-a);
-                    for(int mic=0;mic<7;++mic){
-                        const float x=static_cast<float>(((a+v*3+mic*5)%17)-8)/32768.f;
-                        const float y=static_cast<float>(((z+v*3+mic*5)%17)-8)/32768.f;
-                        const float value=x+(y-x)*fraction;
-                        if(mic%2==0)el+=value;else er+=value;
-                    }
-                }
+                const auto& expected=oracle[static_cast<std::size_t>(local/block)];
+                const float el=expected[0],er=expected[1];
                 if(std::abs(l[block/2]-el)>1.e-6f||std::abs(r[block/2]-er)>1.e-6f)++mismatches;
                 if(local==cycle-block){
                     ok=ok&&engine.active()==0&&engine.errors()==0&&engine.residentBytes()==memory;
