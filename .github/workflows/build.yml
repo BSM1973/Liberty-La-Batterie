@@ -653,3 +653,50 @@ jobs:
             cache6.log
             cache12.log
           if-no-files-found: warn
+
+  short_buffer_strict:
+    name: Strict multimic / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
+    needs: build
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-0418687-strict-short-buffers'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        rate: [48000, 96000]
+        buffer: [32, 64]
+        os: [macos-15, windows-2022]
+        include:
+          - os: macos-15
+            artifact: La-Batterie-v0.3.5.14-macOS-ARM64
+            executable: LaBatterieVisualAudit
+          - os: windows-2022
+            artifact: La-Batterie-v0.3.5.14-Windows-x64
+            executable: LaBatterieVisualAudit.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-package
+      - name: Restore exact compiled candidate
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Strict short-buffer test (12 pages)
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/${{ matrix.executable }} --multimic-endurance strict-buffer 60 ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee strict-buffer.log
+          grep -E '^MULTIMIC LONG seconds=60 .*cache_slots=12 .*timing_gate=PASS' strict-buffer/multimic-endurance.txt
+          grep -E '^MULTIMIC LONG FUNCTIONAL PASS' strict-buffer/multimic-endurance.txt
+      - name: Preserve all timing and PCM evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-buffer-${{ matrix.os }}-${{ matrix.rate }}-${{ matrix.buffer }}
+          path: |
+            strict-buffer/multimic-endurance.txt
+            strict-buffer.log
+          if-no-files-found: warn
