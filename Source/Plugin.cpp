@@ -3840,6 +3840,8 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const auto before=lbAuditProcessMetrics();
             std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
             double sum=0.,peak=0.,wakePeak=0.;
+            double prefetchPeak=0.,renderPeak=0.,latePrefetchSum=0.,lateRenderSum=0.;
+            std::uint64_t latePrefetchDominant=0,lateRenderDominant=0;
             std::size_t peakVoices=0;
             std::array<float,512> l{},r{};
             for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
@@ -3853,9 +3855,21 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto t0=std::chrono::steady_clock::now();
-                ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
-                const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
-                sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
+                // Audit-only attribution of the same prefetch/render operations
+                // performed in PolyStream::process. Arguments already validated.
+                engine.prefetch(block,lookahead);
+                const auto t1=std::chrono::steady_clock::now();
+                ok=engine.render(l.data(),r.data(),block)==block&&ok;
+                const auto t2=std::chrono::steady_clock::now();
+                const double pre=std::chrono::duration<double,std::micro>(t1-t0).count();
+                const double ren=std::chrono::duration<double,std::micro>(t2-t1).count();
+                const double us=std::chrono::duration<double,std::micro>(t2-t0).count();
+                prefetchPeak=std::max(prefetchPeak,pre);renderPeak=std::max(renderPeak,ren);
+                sum+=us;peak=std::max(peak,us);++callbacks;
+                if(us>block/rate*1.e6){
+                    ++late;latePrefetchSum+=pre;lateRenderSum+=ren;
+                    if(pre>=ren)++latePrefetchDominant;else ++lateRenderDominant;
+                }
                 // Sample one deterministic frame each block. Full PCM equivalence
                 // remains covered by the short native reference matrix.
                 float el=0.f,er=0.f;
@@ -3906,6 +3920,12 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
                 " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
+            report+="MULTIMIC PHASE TRACE prefetch_peak_us="+juce::String(prefetchPeak,3)+
+                " render_peak_us="+juce::String(renderPeak,3)+
+                " late_prefetch_sum_us="+juce::String(latePrefetchSum,3)+
+                " late_render_sum_us="+juce::String(lateRenderSum,3)+
+                " late_prefetch_dominant="+juce::String(static_cast<juce::int64>(latePrefetchDominant))+
+                " late_render_dominant="+juce::String(static_cast<juce::int64>(lateRenderDominant))+"\n";
             engine.stop();
         }
     }
