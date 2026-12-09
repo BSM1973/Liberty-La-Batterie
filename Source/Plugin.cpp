@@ -2376,6 +2376,12 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
                 for(int base=3;base<=18;base+=3)statusOK=s->tryRequest(302,base,100)==Result::accepted&&statusOK;
                 statusOK=statusOK&&s->tryRequest(302,21,0)==Result::full&&
                     s->tryRequest(302,3,0)==Result::accepted;
+                // Coalescing must promote the original deadline. Release and
+                // reuse the same slot; the stale hint must not accept old PCM.
+                statusOK=statusOK&&s->serviceShared()&&s->pageReady(302,3)&&
+                    s->release(302,3)&&s->tryRequest(302,21,0)==Result::accepted&&
+                    s->tryRequest(302,3,0)==Result::full&&!s->pageReady(302,3)&&
+                    s->serviceShared()&&s->pageReady(302,21)&&!s->pageReady(302,3);
             }
         }
         windowOK=boundedFutureLast(5120,16384,2048,3,12,1024,-1)==13312&&

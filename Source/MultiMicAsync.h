@@ -54,6 +54,9 @@ private:
     std::array<juce::AudioBuffer<float>,capacity> attack;
     std::vector<Page> pages; // allocated once, before publication; never resized
     const int slotCount;
+    // Single request-owner hints only. Never authoritative: state and base
+    // must match after an acquire load, including after cancellation/reuse.
+    std::array<int,16> requestHints{};
     int attackCount=0,pageSize=0;
     std::uint64_t bytes=0,epoch=0;
     bool externalWorker=false;
@@ -349,20 +352,27 @@ public:
     }
     RequestResult tryRequest(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
         if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return RequestResult::invalid;
+        auto& hint=requestHints[static_cast<std::size_t>((base/pageSize)&15)];
+        auto existing=[&](Page& p,int state) noexcept {
+            if(state==failed)return RequestResult::readFailed;
+            if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
+                if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
+            return RequestResult::accepted;
+        };
+        // Most prefetch windows repeat across many adjacent callbacks.
+        // A stale/colliding hint is harmless: use the original full scan.
+        auto& cached=pages[hint];
+        const int cachedState=cached.state.load(std::memory_order_acquire);
+        if(cachedState!=freeSlot&&cached.base==base)return existing(cached,cachedState);
         int available=-1;
         for(int i=0;i<slotCount;++i){
             auto& p=pages[i];const int state=p.state.load(std::memory_order_acquire);
             if(state==freeSlot){if(available<0)available=i;continue;}
-            if(p.base==base){
-                if(state==failed)return RequestResult::readFailed;
-                if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
-                    if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
-                return RequestResult::accepted;
-            }
+            if(p.base==base){hint=i;return existing(p,state);}
         }
         if(available<0)return RequestResult::full;
         auto& p=pages[available];p.base=base;p.deadline.store(due,std::memory_order_relaxed);
-        p.state.store(requested,std::memory_order_release);return RequestResult::accepted;
+        p.state.store(requested,std::memory_order_release);hint=available;return RequestResult::accepted;
     }
     bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
         return tryRequest(generation,base,due)==RequestResult::accepted;
