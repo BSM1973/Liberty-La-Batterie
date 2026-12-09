@@ -337,7 +337,7 @@ jobs:
   physical_qualification_tool:
     name: macOS local qualification application (packaging and smoke test)
     needs: build
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[physical-audit]')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[physical-audit]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041869-physical-multimic')
     runs-on: macos-15
     timeout-minutes: 15
     steps:
