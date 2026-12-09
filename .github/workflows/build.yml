@@ -337,7 +337,7 @@ jobs:
   physical_qualification_tool:
     name: macOS local qualification application (packaging and smoke test)
     needs: build
-    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[physical-audit]')) || (github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-041869-physical-multimic')
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[physical-audit]')) || (github.event_name == 'pull_request' && (github.head_ref == 'feature/mixer-041869-physical-multimic' || github.head_ref == 'feature/mixer-04186812-reproducible-qualification'))
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -699,4 +699,46 @@ jobs:
           path: |
             strict-buffer/multimic-endurance.txt
             strict-buffer.log
+          if-no-files-found: warn
+
+  consolidated_endurance_strict:
+    name: Strict consolidated multimic / ${{ matrix.seconds }} s / ${{ matrix.rate }} Hz / ${{ matrix.buffer }} (${{ matrix.os }})
+    needs: build
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/mixer-04186812-reproducible-qualification'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {os: windows-2022, seconds: 600, rate: 48000, buffer: 64, artifact: La-Batterie-v0.3.5.14-Windows-x64, executable: LaBatterieVisualAudit.exe}
+          - {os: macos-15, seconds: 600, rate: 48000, buffer: 64, artifact: La-Batterie-v0.3.5.14-macOS-ARM64, executable: LaBatterieVisualAudit}
+          - {os: windows-2022, seconds: 60, rate: 48000, buffer: 32, artifact: La-Batterie-v0.3.5.14-Windows-x64, executable: LaBatterieVisualAudit.exe}
+          - {os: windows-2022, seconds: 60, rate: 96000, buffer: 64, artifact: La-Batterie-v0.3.5.14-Windows-x64, executable: LaBatterieVisualAudit.exe}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-audit-runner
+          path: audit-package
+      - name: Restore exact compiled consolidated candidate
+        shell: bash
+        run: |
+          mkdir -p audit-runner
+          tar -xf audit-package/audit-runner.tar -C audit-runner
+      - name: Require strict timing and PCM certification
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/${{ matrix.executable }} --multimic-endurance consolidated-strict ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee consolidated-strict.log
+          grep -E '^MULTIMIC LONG seconds=${{ matrix.seconds }} .*cache_slots=12 .*timing_gate=PASS' consolidated-strict/multimic-endurance.txt
+          grep -E '^MULTIMIC LONG FUNCTIONAL PASS' consolidated-strict/multimic-endurance.txt
+      - name: Preserve all certification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: consolidated-strict-${{ matrix.os }}-${{ matrix.seconds }}-${{ matrix.rate }}-${{ matrix.buffer }}
+          path: |
+            consolidated-strict/multimic-endurance.txt
+            consolidated-strict.log
           if-no-files-found: warn
