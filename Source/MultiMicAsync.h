@@ -43,11 +43,20 @@ private:
         std::array<juce::AudioBuffer<float>,capacity> pcm;
     };
     Take take{};
-    Routes routes{};
+    Routes routes{},routeTarget{};
+    int routeRemaining=0;
+    Matrix routeAt(std::size_t i,int offset) const noexcept {
+        const auto& from=routes[i];if(routeRemaining<=0)return from;
+        const auto& to=routeTarget[i];const float f=std::min(1.f,static_cast<float>(std::max(0,offset))/routeRemaining);
+        return {from.ll+(to.ll-from.ll)*f,from.lr+(to.lr-from.lr)*f,from.rl+(to.rl-from.rl)*f,from.rr+(to.rr-from.rr)*f};
+    }
     std::array<std::unique_ptr<juce::AudioFormatReader>,capacity> readers;
     std::array<juce::AudioBuffer<float>,capacity> attack;
     std::vector<Page> pages; // allocated once, before publication; never resized
     const int slotCount;
+    // Single request-owner hints only. Never authoritative: state and base
+    // must match after an acquire load, including after cancellation/reuse.
+    std::array<int,16> requestHints{};
     int attackCount=0,pageSize=0;
     std::uint64_t bytes=0,epoch=0;
     bool externalWorker=false;
@@ -136,6 +145,17 @@ public:
     }
     // External service is exclusive to the one shared disk worker.
     bool usesSharedWorker() const noexcept{return externalWorker;}
+    // Audio owner only, with no active voices; disk worker never reads routes.
+    bool replaceRoutes(const Routes& value,int frames=0) noexcept {
+        if(!validRoutes(value)||frames<0||frames>19200)return false;
+        routeTarget=value;routeRemaining=frames;if(frames==0)routes=value;return true;
+    }
+    void advanceRoutes(int frames) noexcept {
+        if(routeRemaining<=0||frames<=0)return;
+        if(frames>=routeRemaining){routes=routeTarget;routeRemaining=0;return;}
+        for(std::size_t i=0;i<capacity;++i)routes[i]=routeAt(i,frames);
+        routeRemaining-=frames;
+    }
     bool nextDeadline(std::uint64_t& due) const noexcept {
         if(!externalWorker||length()<=attackCount)return false;
         bool found=false;due=std::numeric_limits<std::uint64_t>::max();
@@ -186,17 +206,49 @@ public:
                 l[m]=pcm.getReadPointer(0,offset);
                 if(take.stems[m].channels==2)r[m]=pcm.getReadPointer(1,offset);
             }
-            for(int n=0;n<span;++n){
-                float ml=0.f,mr=0.f;
-                for(std::size_t m=0;m<take.count;++m){
-                    const float x=l[m][n],y=r[m]?r[m][n]:0.f;
-                    const auto& matrix=routes[m];
-                    ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+            // Fixed routes and gains are the common case. Hoist the route/ramp
+            // decisions out of the sample loop; preserve per-sample stem order.
+            if(routeRemaining<=0&&!ramp){
+                // Fixed stack tiles enable contiguous PCM loads and compiler
+                // SIMD across samples, not across stems. Keep stem summation
+                // order for every output frame; no heap or shared scratch.
+                constexpr int tile=64;
+                for(int at=0;at<span;at+=tile){
+                    const int countInTile=std::min(tile,span-at);
+                    std::array<float,tile> ml{},mr{};
+                    for(std::size_t m=0;m<take.count;++m){
+                        const auto& matrix=routes[m];
+                        const auto* x=l[m]+at;
+                        const auto* y=r[m]?r[m]+at:nullptr;
+                        if(y){
+                            for(int n=0;n<countInTile;++n){
+                                ml[n]+=x[n]*matrix.ll+y[n]*matrix.lr;
+                                mr[n]+=x[n]*matrix.rl+y[n]*matrix.rr;
+                            }
+                        }else{
+                            for(int n=0;n<countInTile;++n){
+                                ml[n]+=x[n]*matrix.ll+0.f*matrix.lr;
+                                mr[n]+=x[n]*matrix.rl+0.f*matrix.rr;
+                            }
+                        }
+                    }
+                    for(int n=0;n<countInTile;++n){
+                        left[done+at+n]+=ml[n]*gain;right[done+at+n]+=mr[n]*rightGain;
+                    }
                 }
-                if(ramp){
-                    left[done+n]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done+n)));
-                    right[done+n]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done+n)));
-                }else{left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;}
+            }else{
+                for(int n=0;n<span;++n){
+                    float ml=0.f,mr=0.f;
+                    for(std::size_t m=0;m<take.count;++m){
+                        const float x=l[m][n],y=r[m]?r[m][n]:0.f;
+                        const auto matrix=routeAt(m,done+n);
+                        ml+=x*matrix.ll+y*matrix.lr;mr+=x*matrix.rl+y*matrix.rr;
+                    }
+                    if(ramp){
+                        left[done+n]+=ml*(gain*static_cast<float>(ramp->at(ramp->left,ramp->targetLeft,done+n)));
+                        right[done+n]+=mr*(rightGain*static_cast<float>(ramp->at(ramp->right,ramp->targetRight,done+n)));
+                    }else{left[done+n]+=ml*gain;right[done+n]+=mr*rightGain;}
+                }
             }
             done+=span;
         }
@@ -243,7 +295,7 @@ public:
                         const float a=l[m][i],b=r[m]?r[m][i]:0.f;
                         const float xl=a+(l[m][j]-a)*fraction;
                         const float xr=r[m]?b+(r[m][j]-b)*fraction:0.f;
-                        const auto& route=routes[m];
+                        const auto route=routeAt(m,done);
                         ml+=xl*route.ll+xr*route.lr;mr+=xl*route.rl+xr*route.rr;
                     }
                     if(ramp){
@@ -300,20 +352,27 @@ public:
     }
     RequestResult tryRequest(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
         if(generation!=epoch||base<0||base>=length()||base%pageSize!=0||length()<=attackCount)return RequestResult::invalid;
+        auto& hint=requestHints[static_cast<std::size_t>((base/pageSize)&15)];
+        auto existing=[&](Page& p,int state) noexcept {
+            if(state==failed)return RequestResult::readFailed;
+            if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
+                if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
+            return RequestResult::accepted;
+        };
+        // Most prefetch windows repeat across many adjacent callbacks.
+        // A stale/colliding hint is harmless: use the original full scan.
+        auto& cached=pages[hint];
+        const int cachedState=cached.state.load(std::memory_order_acquire);
+        if(cachedState!=freeSlot&&cached.base==base)return existing(cached,cachedState);
         int available=-1;
         for(int i=0;i<slotCount;++i){
             auto& p=pages[i];const int state=p.state.load(std::memory_order_acquire);
             if(state==freeSlot){if(available<0)available=i;continue;}
-            if(p.base==base){
-                if(state==failed)return RequestResult::readFailed;
-                if(state==requested){const auto previous=p.deadline.load(std::memory_order_relaxed);
-                    if(due<previous)p.deadline.store(due,std::memory_order_relaxed);}
-                return RequestResult::accepted;
-            }
+            if(p.base==base){hint=i;return existing(p,state);}
         }
         if(available<0)return RequestResult::full;
         auto& p=pages[available];p.base=base;p.deadline.store(due,std::memory_order_relaxed);
-        p.state.store(requested,std::memory_order_release);return RequestResult::accepted;
+        p.state.store(requested,std::memory_order_release);hint=available;return RequestResult::accepted;
     }
     bool request(std::uint64_t generation,std::int64_t base,std::uint64_t due) noexcept {
         return tryRequest(generation,base,due)==RequestResult::accepted;
