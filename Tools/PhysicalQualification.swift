@@ -27,7 +27,7 @@ func makeRunFolder() throws -> URL {
     return folder
 }
 
-func makeProcess(folder: URL, full: Bool) throws -> (Process, FileHandle) {
+func makeProcess(folder: URL, full: Bool, multimic: Bool = false) throws -> (Process, FileHandle) {
     guard let worker = Bundle.main.url(forResource: "LaBatterieVisualAudit", withExtension: nil),
           FileManager.default.isExecutableFile(atPath: worker.path) else {
         throw QualificationError.missingWorker
@@ -39,7 +39,10 @@ func makeProcess(folder: URL, full: Bool) throws -> (Process, FileHandle) {
     p.executableURL = worker
     p.currentDirectoryURL = folder
     // Do not depend on the working directory after native GUI initialization.
-    p.arguments = [folder.appendingPathComponent("rapport", isDirectory: true).path, "--audio-only"]
+    let reportPath = folder.appendingPathComponent("rapport", isDirectory: true).path
+    p.arguments = multimic
+        ? ["--multimic-endurance", reportPath, "600", "64", "48000", "12"]
+        : [reportPath, "--audio-only"]
     var env = ProcessInfo.processInfo.environment
     env.removeValue(forKey: "LB_HOST_ENGINE_TRACE")
     env.removeValue(forKey: "LB_HOST_PACED")
@@ -49,12 +52,20 @@ func makeProcess(folder: URL, full: Bool) throws -> (Process, FileHandle) {
     p.standardOutput = handle
     p.standardError = handle
     let info = "Version: 0.3.5.14\nCommit: " + (Bundle.main.object(forInfoDictionaryKey: "LBSourceCommit") as? String ?? "inconnu")
-        + "\nMode: " + (full ? "60 minutes strictes" : "autotest court sans endurance")
+        + "\nMode: " + (multimic ? "Multi-mic 600 secondes, 48 kHz, buffer 64, cache 12" : (full ? "60 minutes strictes" : "autotest court sans endurance"))
         + "\nSystème: " + ProcessInfo.processInfo.operatingSystemVersionString + "\n"
     try info.write(to: folder.appendingPathComponent("qualification.txt"), atomically: true, encoding: .utf8)
     return (p, handle)
 }
-func reportPassed(_ folder: URL, _ code: Int32) -> Bool {
+func reportPassed(_ folder: URL, _ code: Int32, multimic: Bool = false) -> Bool {
+    if multimic {
+        guard code == 0,
+              let report = try? String(contentsOf: folder.appendingPathComponent("rapport/multimic-endurance.txt"), encoding: .utf8)
+        else { return false }
+        let lines = report.split(whereSeparator: { $0.isNewline })
+        return lines.contains(where: { $0.hasPrefix("MULTIMIC LONG seconds=600 ") && $0.contains(" cache_slots=12 ") && $0.hasSuffix(" timing_gate=PASS") })
+            && lines.last == "MULTIMIC LONG FUNCTIONAL PASS"
+    }
     guard code == 0,
           let report = try? String(contentsOf: folder.appendingPathComponent("rapport/audio-audit.txt"), encoding: .utf8)
     else { return false }
@@ -112,9 +123,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--self-test") {
 final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let titleLabel = NSTextField(labelWithString: "LA BATTERIE — Qualification Mac")
-    private let descriptionLabel = NSTextField(wrappingLabelWithString: "Test audio synthétique strict : 60 minutes, 256 échantillons, 48 kHz / 512 trames. Aucun son n'est envoyé à l'interface audio. Au moins 5 Go libres sont nécessaires. Ne ferme pas le Mac pendant le test.")
+    private let descriptionLabel = NSTextField(wrappingLabelWithString: "Tests synthétiques stricts : moteur principal 60 minutes (48 kHz / 512 trames), ou multi-mic 10 minutes (448 sources, 48 kHz / 64 trames, cache 12 pages). Aucun son envoyé à l'interface audio. 5 Go libres nécessaires.")
     private let statusLabel = NSTextField(wrappingLabelWithString: "Prêt. Clique sur Démarrer la qualification.")
     private let progress = NSProgressIndicator()
+    private let mode = NSPopUpButton()
+    private var runningMultimic = false
     private lazy var startButton = NSButton(title: "Démarrer la qualification", target: self, action: #selector(start))
     private lazy var stopButton = NSButton(title: "Arrêter", target: self, action: #selector(stop))
     private lazy var reportButton = NSButton(title: "Ouvrir les rapports", target: self, action: #selector(showReport))
@@ -125,7 +138,7 @@ final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var cancelled = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 330),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 390),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Liberty Music Software"
         window.delegate = self
@@ -147,7 +160,8 @@ final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let buttons = NSStackView(views: [startButton, stopButton, reportButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
-        let stack = NSStackView(views: [titleLabel, descriptionLabel, progress, statusLabel, buttons])
+        mode.addItems(withTitles: ["Moteur principal — 60 minutes", "Multi-mic — 10 minutes / 64 trames"])
+        let stack = NSStackView(views: [titleLabel, descriptionLabel, mode, progress, statusLabel, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
@@ -173,7 +187,8 @@ final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate 
             let output = try makeRunFolder()
             folder = output
             reportButton.isEnabled = true
-            let (child, handle) = try makeProcess(folder: output, full: true)
+            runningMultimic = mode.indexOfSelectedItem == 1
+            let (child, handle) = try makeProcess(folder: output, full: true, multimic: runningMultimic)
             cancelled = false
             logHandle = handle
             process = child
@@ -182,8 +197,9 @@ final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate 
             }
             try child.run()
             startButton.isEnabled = false
+            mode.isEnabled = false
             stopButton.isEnabled = true
-            statusLabel.stringValue = "Préparation de la banque temporaire puis endurance stricte…"
+            statusLabel.stringValue = runningMultimic ? "Multi-mic : préparation puis 10 minutes de test strict…" : "Préparation de la banque temporaire puis endurance stricte…"
             progress.startAnimation(nil)
             timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
         } catch {
@@ -218,9 +234,10 @@ final class QualificationApp: NSObject, NSApplicationDelegate, NSWindowDelegate 
         process = nil
         progress.stopAnimation(nil)
         startButton.isEnabled = true
+        mode.isEnabled = true
         stopButton.isEnabled = false
         guard let folder = folder else { return }
-        let ok = !cancelled && reportPassed(folder, code)
+        let ok = !cancelled && reportPassed(folder, code, multimic: runningMultimic)
         statusLabel.stringValue = cancelled ? "Test interrompu — non certifié."
             : ok ? "Test strict réussi. Rapport à transmettre pour vérification."
             : "Test non validé. Consulte le rapport et le journal."
