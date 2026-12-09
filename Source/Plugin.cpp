@@ -3836,12 +3836,28 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const int cycle=((duration+3*block+block-1)/block)*block;
             const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds*rate)+cycle-1)/cycle;
             const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
-            const auto began=std::chrono::steady_clock::now();
             const auto before=lbAuditProcessMetrics();
+            double wall=0.;
+            int schedulingResult=-1;
             std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
             double sum=0.,peak=0.,wakePeak=0.;
             std::size_t peakVoices=0;
             std::array<float,512> l{},r{};
+            // Dedicated audit-only owner, no production priority change.
+            // Keep the original absolute steady-clock pacing for comparison.
+            std::thread audio([&]{
+#if JUCE_MAC
+                thread_time_constraint_policy_data_t policy{};
+                const double period=static_cast<double>(block)/rate;
+                policy.period=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period));
+                policy.computation=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period*.25));
+                policy.constraint=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period*.8));
+                policy.preemptible=true;
+                schedulingResult=static_cast<int>(thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,reinterpret_cast<thread_policy_t>(&policy),THREAD_TIME_CONSTRAINT_POLICY_COUNT));
+#elif JUCE_WINDOWS
+                schedulingResult=SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST)!=0?0:1;
+#endif
+                const auto began=std::chrono::steady_clock::now();
             for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
                 const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pos/rate));
                 std::this_thread::sleep_until(due);
@@ -3879,11 +3895,13 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                     minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
                 }
             }
+                wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+            });
+            audio.join();
             const auto after=lbAuditProcessMetrics();
-            const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
             ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
                 engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&maxRss>=minRss;
-            const bool certified=ok&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
+            const bool certified=ok&&schedulingResult==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
                 " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
@@ -3905,6 +3923,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " scheduling_result="+juce::String(schedulingResult)+
                 " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
             engine.stop();
         }
