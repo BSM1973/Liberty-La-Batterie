@@ -10,16 +10,17 @@ namespace lb::multimic {
 // macOS expanded is a candidate based on measured continuity, not certification.
 struct CacheProfile { int slots=0,warmPages=0,lookahead=0;std::uint64_t pcmBytes=0; };
 inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,int page,
-                              std::uint64_t budget,bool preferExpanded) noexcept {
+                              std::uint64_t budget,bool preferExpanded,bool preferLarge=false) noexcept {
     if(takes.empty()||takes.size()>128)return {};
-    for(int slots:{preferExpanded?12:6,6}){
+    // 16 slots are an explicit opt-in candidate, never the default profile.
+    for(int slots:{preferLarge?16:(preferExpanded?12:6),preferLarge?12:6,6}){
         std::uint64_t total=0;bool fits=true;
         for(const auto& item:takes){
             const auto bytes=AsyncStrike::pcmCost(item.take,attack,page,slots);
             if(!bytes||bytes>budget-total){fits=false;break;}
             total+=bytes;
         }
-        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        if(fits)return {slots,slots>=12?3:2,slots==16?12288:(slots==12?8192:2048),total};
         if(slots==6)break;
     }
     return {};
@@ -276,7 +277,7 @@ public:
     // current block requests precede lookahead requests. A six-page cache
     // can still saturate with widely scattered playheads.
     void prefetch(int frames,int lookahead) noexcept {
-        if(!running||frames<1||frames>512||lookahead<0||lookahead>8192)return;
+        if(!running||frames<1||frames>512||lookahead<0||lookahead>12288)return;
         const int horizon=frames+lookahead;
 
         struct Window {std::int64_t first=0,last=-1;bool valid=false;};
@@ -371,7 +372,7 @@ public:
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
     int process(float* l,float* r,int frames,int lookahead=1024) noexcept {
-        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>8192)return 0;
+        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>12288)return 0;
         prefetch(frames,lookahead);
         return render(l,r,frames);
     }

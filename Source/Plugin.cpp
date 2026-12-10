@@ -2338,7 +2338,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             const auto bytes=(5ull+12ull*4ull)*3ull*sizeof(float);
             expandedBudget=s&&s->cacheSlots()==12&&s->residentBytes()==bytes&&
                 !AsyncStrike::open(index.takes[0],routes,formats,301,4,3,bytes-1,true,12)&&
-                !AsyncStrike::open(index.takes[0],routes,formats,301,4,3,64ull*1024*1024,true,13);
+                !AsyncStrike::open(index.takes[0],routes,formats,301,4,3,64ull*1024*1024,true,17);
             if(s){
                 expandedCapacity=true;
                 for(int base=3;base<=36;base+=3)expandedCapacity=s->request(301,base,static_cast<std::uint64_t>(base))&&expandedCapacity;
@@ -2359,10 +2359,18 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
         check(expandedCapacity,"multimic cache twelve synchronized pages and exact physical read count");
         check(expandedPCM,"multimic cache expanded slots preserve readable PCM and urgent reuse");
 
-        bool plannerOK=false,windowOK=false,statusOK=false;
+        bool plannerOK=false,windowOK=false,statusOK=false,largeProfileOK=false;
         if(index.takes.size()==1){
             const auto cost6=AsyncStrike::pcmCost(index.takes[0].take,4,3,6);
             const auto cost12=AsyncStrike::pcmCost(index.takes[0].take,4,3,12);
+            const auto cost16=AsyncStrike::pcmCost(index.takes[0].take,4,3,16);
+            const auto large=planCache(index.takes,4,3,cost16,true,true);
+            const auto largeFallback=planCache(index.takes,4,3,cost12,true,true);
+            auto largeStrike=AsyncStrike::open(index.takes[0],routes,formats,303,4,3,cost16,true,16);
+            largeProfileOK=cost16>cost12&&large.slots==16&&large.pcmBytes==cost16&&
+                large.warmPages==3&&large.lookahead==12288&&largeFallback.slots==12&&
+                largeStrike&&largeStrike->residentBytes()==cost16&&largeStrike->cacheSlots()==16&&
+                !AsyncStrike::open(index.takes[0],routes,formats,303,4,3,cost16-1,true,16);
             const auto expanded=planCache(index.takes,4,3,cost12,true);
             const auto fallback=planCache(index.takes,4,3,cost6,true);
             const auto standard=planCache(index.takes,4,3,cost12,false);
@@ -2389,6 +2397,7 @@ static bool auditAudio(const juce::File& out,bool isolated=false){
             boundedFutureLast(5120,16384,2048,3,12,1024,14336)==14336&&
             boundedFutureLast(5120,7168,2048,3,12,1024,-1)==7168;
         check(plannerOK,"multimic readiness bank PCM planner expanded fallback and insufficient budget");
+        check(largeProfileOK,"multimic optional sixteen-page profile exact PCM budget and twelve-page fallback");
         check(windowOK,"multimic readiness speculative window respects pinned pages and immediate need");
         check(statusOK,"multimic readiness explicit request status distinguishes full invalid and coalesced");
 
@@ -3790,9 +3799,9 @@ static bool auditAcoustic(const juce::File& input,const juce::File& out,int sing
 static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,double rate=48000.,int slots=6){
     using namespace lb::multimic;
     if((seconds!=60&&seconds!=300&&seconds!=600)||(block!=32&&block!=64&&block!=128&&block!=256&&block!=512))return false;
-    if((slots!=6&&slots!=12)||!out.createDirectory().wasOk())return false;
-    const int lookahead=slots==12?8192:2048;
-    const int warmPages=slots==12?3:2;
+    if((slots!=6&&slots!=12&&slots!=16)||!out.createDirectory().wasOk())return false;
+    const int lookahead=slots==16?12288:(slots==12?8192:2048);
+    const int warmPages=slots>=12?3:2;
     const auto dir=out.getNonexistentChildFile("multimic-long-fixture","",false);
     bool ok=dir.createDirectory().wasOk();
     constexpr int length=16384,attack=2048,page=1024,voiceTotal=64;
@@ -3816,7 +3825,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
     ok=ok&&files.size()==448&&index.status==ImportStatus::valid&&index.takes.size()==64;
     Routes routes{};
     for(int mic=0;mic<7;++mic)routes[static_cast<std::size_t>(mic)]=(mic%2==0?Matrix{1.f,0.f,0.f,0.f}:Matrix{0.f,0.f,1.f,0.f});
-    const auto plan=planCache(index.takes,attack,page,256ull*1024*1024,slots==12);
+    const auto plan=planCache(index.takes,attack,page,256ull*1024*1024,slots>=12,slots==16);
     ok=ok&&plan.slots==slots&&plan.warmPages==warmPages&&plan.lookahead==lookahead;
     juce::String report;
     {

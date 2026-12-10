@@ -32,7 +32,7 @@ struct GainTransition {
 // No reader, allocation, wait or mutex is used by the audio-side methods.
 class AsyncStrike final {
 public:
-    static constexpr int pageSlots=6,maxPageSlots=12;
+    static constexpr int pageSlots=6,maxPageSlots=16;
     enum class RequestResult { accepted, full, invalid, readFailed };
 private:
     enum State : int { freeSlot, requested, filling, readySlot, failed };

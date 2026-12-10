@@ -722,6 +722,7 @@ jobs:
           name: ${{ matrix.artifact }}-audit-runner
           path: audit-package
       - name: Restore exact compiled consolidated candidate
+        id: restore
         shell: bash
         run: |
           mkdir -p audit-runner
@@ -733,6 +734,14 @@ jobs:
           ./audit-runner/${{ matrix.executable }} --multimic-endurance consolidated-strict ${{ matrix.seconds }} ${{ matrix.buffer }} ${{ matrix.rate }} 12 | tee consolidated-strict.log
           grep -E '^MULTIMIC LONG seconds=${{ matrix.seconds }} .*cache_slots=12 .*timing_gate=PASS' consolidated-strict/multimic-endurance.txt
           grep -E '^MULTIMIC LONG FUNCTIONAL PASS' consolidated-strict/multimic-endurance.txt
+      - name: Matched macOS 16-page strict comparison
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && matrix.os == 'macos-15' && matrix.seconds == 600 }}
+        shell: bash
+        run: |
+          set -o pipefail
+          ./audit-runner/${{ matrix.executable }} --multimic-endurance consolidated-16 600 64 48000 16 | tee consolidated-16.log
+          grep -E '^MULTIMIC LONG seconds=600 .*cache_slots=16 .*timing_gate=PASS' consolidated-16/multimic-endurance.txt
+          grep -E '^MULTIMIC LONG FUNCTIONAL PASS' consolidated-16/multimic-endurance.txt
       - name: Preserve all certification evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -741,4 +750,6 @@ jobs:
           path: |
             consolidated-strict/multimic-endurance.txt
             consolidated-strict.log
+            consolidated-16/multimic-endurance.txt
+            consolidated-16.log
           if-no-files-found: warn
