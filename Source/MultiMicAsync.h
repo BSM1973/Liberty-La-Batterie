@@ -233,6 +233,13 @@ public:
                                 ml[n]+=x[n]*matrix.ll+y[n]*matrix.lr;
                                 mr[n]+=x[n]*matrix.rl+y[n]*matrix.rr;
                             }
+                        }else if(matrix.ll==1.f&&matrix.rl==0.f&&matrix.lr==0.f&&matrix.rr==0.f){
+                            // Finite mono PCM, fixed unity route to left.
+                            // Do not touch the silent channel for this stem.
+                            for(int n=0;n<countInTile;++n)ml[n]+=x[n];
+                        }else if(matrix.ll==0.f&&matrix.rl==1.f&&matrix.lr==0.f&&matrix.rr==0.f){
+                            // Fixed unity route to right.
+                            for(int n=0;n<countInTile;++n)mr[n]+=x[n];
                         }else{
                             for(int n=0;n<countInTile;++n){
                                 ml[n]+=x[n]*matrix.ll+0.f*matrix.lr;
