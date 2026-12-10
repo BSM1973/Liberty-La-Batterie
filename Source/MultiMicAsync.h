@@ -288,6 +288,40 @@ public:
                 l[m]=pcm.getReadPointer(0);
                 if(take.stems[m].channels==2)r[m]=pcm.getReadPointer(1);
             }
+            // Fixed-route fractional rendering: calculate source positions
+            // once per small tile and reuse them for each microphone.
+            // Keep the exact elapsed*step clock and per-frame stem order.
+            if(available&&routeRemaining<=0&&!ramp){
+                constexpr int tile=32;
+                std::array<int,tile> ix{},iz{};
+                std::array<float,tile> fraction{},ml{},mr{};
+                int n=0;
+                for(;n<tile&&done+n<count;++n){
+                    const double position=static_cast<double>(elapsed+static_cast<std::uint64_t>(done+n))*step;
+                    if(position>=static_cast<double>(length()))break;
+                    const auto x=static_cast<std::int64_t>(position);
+                    if(x>=limit)break;
+                    ix[n]=static_cast<int>(x-origin);
+                    iz[n]=static_cast<int>(std::min(x+1,lastSource)-origin);
+                    fraction[n]=static_cast<float>(position-x);
+                }
+                if(n==0)break;
+                for(std::size_t m=0;m<take.count;++m){
+                    const auto& route=routes[m];
+                    const auto* lp=l[m];const auto* rp=r[m];
+                    for(int k=0;k<n;++k){
+                        const float a=lp[ix[k]],b=rp?rp[ix[k]]:0.f;
+                        const float xl=a+(lp[iz[k]]-a)*fraction[k];
+                        const float xr=rp?b+(rp[iz[k]]-b)*fraction[k]:0.f;
+                        ml[k]+=xl*route.ll+xr*route.lr;mr[k]+=xl*route.rl+xr*route.rr;
+                    }
+                }
+                for(int k=0;k<n;++k){
+                    left[done+k]+=ml[k]*gain;right[done+k]+=mr[k]*rightGain;
+                }
+                done+=n;
+                continue;
+            }
             do{
                 const double position=static_cast<double>(elapsed+static_cast<std::uint64_t>(done))*step;
                 if(position>=static_cast<double>(length()))return done;
