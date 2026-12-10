@@ -1,21 +1,26 @@
 #pragma once
 #include "MultiMicAsync.h"
+#if JUCE_MAC
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 namespace lb::multimic {
 // Preparation-only profile planning; never changes the cache while running.
 // macOS expanded is a candidate based on measured continuity, not certification.
 struct CacheProfile { int slots=0,warmPages=0,lookahead=0;std::uint64_t pcmBytes=0; };
 inline CacheProfile planCache(const std::vector<IndexedTake>& takes,int attack,int page,
-                              std::uint64_t budget,bool preferExpanded) noexcept {
+                              std::uint64_t budget,bool preferExpanded,bool preferLarge=false) noexcept {
     if(takes.empty()||takes.size()>128)return {};
-    for(int slots:{preferExpanded?12:6,6}){
+    // 16 slots are an explicit opt-in candidate, never the default profile.
+    for(int slots:{preferLarge?16:(preferExpanded?12:6),preferLarge?12:6,6}){
         std::uint64_t total=0;bool fits=true;
         for(const auto& item:takes){
             const auto bytes=AsyncStrike::pcmCost(item.take,attack,page,slots);
             if(!bytes||bytes>budget-total){fits=false;break;}
             total+=bytes;
         }
-        if(fits)return {slots,slots==12?3:2,slots==12?8192:2048,total};
+        if(fits)return {slots,slots>=12?3:2,slots==16?12288:(slots==12?8192:2048),total};
         if(slots==6)break;
     }
     return {};
@@ -53,6 +58,10 @@ private:
     std::uint64_t cancelledRequests=0,urgentRejects=0,speculativeEvictions=0,deferredSpeculative=0,trimmedSpeculative=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
+    std::atomic<int> diskPriorityResult{-1};
+#if defined(LB_VISUAL_AUDIT)
+    std::atomic<std::uint64_t> diskServicePeakNs{0},diskScanPeakNs{0};
+#endif
     std::thread worker;
     bool running=false;
     bool live(std::size_t i) const noexcept {
@@ -71,7 +80,17 @@ private:
         retirement[i].store(2,std::memory_order_release);
     }
     void work() noexcept {
+#if JUCE_MAC
+        // Match the existing stereo streaming worker. This is a normal
+        // user-initiated I/O thread, not a Mach realtime audio thread.
+        diskPriorityResult.store(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0),std::memory_order_release);
+#else
+        diskPriorityResult.store(0,std::memory_order_release);
+#endif
         while(!stopWorker.load(std::memory_order_acquire)){
+#if defined(LB_VISUAL_AUDIT)
+            const auto scanStart=std::chrono::steady_clock::now();
+#endif
             AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
             for(std::size_t i=0;i<count;++i){
                 if(!live(i)){reclaimRetired(i);continue;}
@@ -81,7 +100,18 @@ private:
             // A cancelled request may disappear between the scan and claim.
             // Rescan immediately after a failed claim; only sleep if the
             // entire scan found no pending work.
-            if(best){best->serviceShared();}
+#if defined(LB_VISUAL_AUDIT)
+            const auto scanEnd=std::chrono::steady_clock::now();
+            const auto scanNs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(scanEnd-scanStart).count());
+            if(scanNs>diskScanPeakNs.load(std::memory_order_relaxed))diskScanPeakNs.store(scanNs,std::memory_order_relaxed);
+#endif
+            if(best){
+                best->serviceShared();
+#if defined(LB_VISUAL_AUDIT)
+                const auto serviceNs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-scanEnd).count());
+                if(serviceNs>diskServicePeakNs.load(std::memory_order_relaxed))diskServicePeakNs.store(serviceNs,std::memory_order_relaxed);
+#endif
+            }
             else std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
     }
@@ -135,6 +165,10 @@ public:
     bool start(){
         if(running||!count)return false;
         stopWorker.store(false,std::memory_order_release);
+        diskPriorityResult.store(-1,std::memory_order_relaxed);
+#if defined(LB_VISUAL_AUDIT)
+        diskServicePeakNs.store(0,std::memory_order_relaxed);diskScanPeakNs.store(0,std::memory_order_relaxed);
+#endif
         try{worker=std::thread([this]{work();});}catch(...){return false;}
         running=true;activeEpoch=strikes[0]->generation();return true;
     }
@@ -203,6 +237,10 @@ public:
         }
         ++dropped;return false; // no implicit stealing
     }
+    // Quiescent audio owner only. Do not abruptly change an active tail.
+    bool setStrikeRoutes(std::size_t index,const Routes& value,int ramp=0) noexcept {
+        return index<count&&live(index)&&strikes[index]->replaceRoutes(value,ramp);
+    }
     // Single audio-owner block snapshot, not a per-microphone mixer.
     bool setStrikeGain(std::size_t index,float left,float right,int smoothingFrames=0) noexcept {
         if(index>=count||!live(index)||!std::isfinite(left)||!std::isfinite(right)||left<0.f||right<0.f)return false;
@@ -213,6 +251,11 @@ public:
         std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
     }
     std::uint64_t residentBytes() const noexcept{return bytes-reclaimedBytes.load(std::memory_order_relaxed);}
+    int diskSchedulingResult() const noexcept{return diskPriorityResult.load(std::memory_order_acquire);}
+#if defined(LB_VISUAL_AUDIT)
+    std::uint64_t diskServicePeak() const noexcept{return diskServicePeakNs.load(std::memory_order_relaxed);}
+    std::uint64_t diskScanPeak() const noexcept{return diskScanPeakNs.load(std::memory_order_relaxed);}
+#endif
     std::uint64_t underruns() const noexcept{return misses;}
     std::uint64_t droppedVoices() const noexcept{return dropped;}
     std::uint64_t rejectedPageRequests() const noexcept{return requestRejects;}
@@ -234,7 +277,7 @@ public:
     // current block requests precede lookahead requests. A six-page cache
     // can still saturate with widely scattered playheads.
     void prefetch(int frames,int lookahead) noexcept {
-        if(!running||frames<1||frames>512||lookahead<0||lookahead>8192)return;
+        if(!running||frames<1||frames>512||lookahead<0||lookahead>12288)return;
         const int horizon=frames+lookahead;
 
         struct Window {std::int64_t first=0,last=-1;bool valid=false;};
@@ -247,8 +290,11 @@ public:
             const auto index=voices[v].index;
             next[v]=heads[index];heads[index]=static_cast<int>(v);
             current[v].valid=range(voices[v],frames,current[v].first,current[v].last);
-            const int adaptive=lookahead>0?std::min(32768,std::max(horizon,
-                frames+static_cast<int>(std::ceil(lookahead/voices[v].cursor.step)))):horizon;
+            // At unity or higher source-rate steps, ceil(lookahead / step) cannot
+            // exceed the integer lookahead. Avoid redundant division and ceil.
+            const double step=voices[v].cursor.step;
+            const int adaptive=lookahead>0&&step<1.?std::min(32768,std::max(horizon,
+                frames+static_cast<int>(std::ceil(lookahead/step)))):horizon;
             if(adaptive==frames)future[v]=current[v];
             else future[v].valid=range(voices[v],adaptive,future[v].first,future[v].last);
             if(future[v].valid&&lookahead>0){
@@ -321,12 +367,12 @@ public:
             c.elapsed+=static_cast<std::uint64_t>(n);c.underrunFrames+=missing;misses+=missing;
             if(static_cast<double>(c.elapsed)*c.step>=static_cast<double>(s.length()))v={};
         }
-        for(std::size_t i=0;i<count;++i)if(outputGains[i].remaining>0)outputGains[i].advance(frames);
+        for(std::size_t i=0;i<count;++i){if(outputGains[i].remaining>0)outputGains[i].advance(frames);if(live(i))strikes[i]->advanceRoutes(frames);}
         clock+=static_cast<std::uint64_t>(frames);return frames;
     }
     // Integrated callback-like path: bounded prefetch and rendering, never waits.
     int process(float* l,float* r,int frames,int lookahead=1024) noexcept {
-        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>8192)return 0;
+        if(!running||!l||!r||l==r||frames<1||frames>512||lookahead<0||lookahead>12288)return 0;
         prefetch(frames,lookahead);
         return render(l,r,frames);
     }
