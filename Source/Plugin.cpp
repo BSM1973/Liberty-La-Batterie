@@ -3957,7 +3957,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const auto after=lbAuditProcessMetrics();
             ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
                 engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&metricsOK&&metricsSamples>0&&maxRss>=minRss;
-            const bool certified=ok&&timerOK&&schedulingResult==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
+            const bool certified=ok&&timerOK&&schedulingResult==0&&engine.diskSchedulingResult()==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
                 " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
@@ -3979,6 +3979,9 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " disk_priority_result="+juce::String(engine.diskSchedulingResult())+
+                " disk_scan_peak_us="+juce::String(static_cast<double>(engine.diskScanPeak())/1000.,3)+
+                " disk_service_peak_us="+juce::String(static_cast<double>(engine.diskServicePeak())/1000.,3)+
                 " rss_samples="+juce::String(static_cast<juce::int64>(metricsSamples))+
                 " timer_ok="+juce::String(timerOK?1:0)+
                 " scheduling_result="+juce::String(schedulingResult)+

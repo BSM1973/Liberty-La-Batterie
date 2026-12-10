@@ -1,5 +1,9 @@
 #pragma once
 #include "MultiMicAsync.h"
+#if JUCE_MAC
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 namespace lb::multimic {
 // Preparation-only profile planning; never changes the cache while running.
@@ -53,6 +57,10 @@ private:
     std::uint64_t cancelledRequests=0,urgentRejects=0,speculativeEvictions=0,deferredSpeculative=0,trimmedSpeculative=0;
     std::uint64_t budget=256ull*1024*1024;
     std::atomic<bool> stopWorker{false};
+    std::atomic<int> diskPriorityResult{-1};
+#if defined(LB_VISUAL_AUDIT)
+    std::atomic<std::uint64_t> diskServicePeakNs{0},diskScanPeakNs{0};
+#endif
     std::thread worker;
     bool running=false;
     bool live(std::size_t i) const noexcept {
@@ -71,7 +79,17 @@ private:
         retirement[i].store(2,std::memory_order_release);
     }
     void work() noexcept {
+#if JUCE_MAC
+        // Match the existing stereo streaming worker. This is a normal
+        // user-initiated I/O thread, not a Mach realtime audio thread.
+        diskPriorityResult.store(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0),std::memory_order_release);
+#else
+        diskPriorityResult.store(0,std::memory_order_release);
+#endif
         while(!stopWorker.load(std::memory_order_acquire)){
+#if defined(LB_VISUAL_AUDIT)
+            const auto scanStart=std::chrono::steady_clock::now();
+#endif
             AsyncStrike* best=nullptr;auto due=std::numeric_limits<std::uint64_t>::max();
             for(std::size_t i=0;i<count;++i){
                 if(!live(i)){reclaimRetired(i);continue;}
@@ -81,7 +99,18 @@ private:
             // A cancelled request may disappear between the scan and claim.
             // Rescan immediately after a failed claim; only sleep if the
             // entire scan found no pending work.
-            if(best){best->serviceShared();}
+#if defined(LB_VISUAL_AUDIT)
+            const auto scanEnd=std::chrono::steady_clock::now();
+            const auto scanNs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(scanEnd-scanStart).count());
+            if(scanNs>diskScanPeakNs.load(std::memory_order_relaxed))diskScanPeakNs.store(scanNs,std::memory_order_relaxed);
+#endif
+            if(best){
+                best->serviceShared();
+#if defined(LB_VISUAL_AUDIT)
+                const auto serviceNs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-scanEnd).count());
+                if(serviceNs>diskServicePeakNs.load(std::memory_order_relaxed))diskServicePeakNs.store(serviceNs,std::memory_order_relaxed);
+#endif
+            }
             else std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
     }
@@ -135,6 +164,10 @@ public:
     bool start(){
         if(running||!count)return false;
         stopWorker.store(false,std::memory_order_release);
+        diskPriorityResult.store(-1,std::memory_order_relaxed);
+#if defined(LB_VISUAL_AUDIT)
+        diskServicePeakNs.store(0,std::memory_order_relaxed);diskScanPeakNs.store(0,std::memory_order_relaxed);
+#endif
         try{worker=std::thread([this]{work();});}catch(...){return false;}
         running=true;activeEpoch=strikes[0]->generation();return true;
     }
@@ -217,6 +250,11 @@ public:
         std::size_t n=0;for(const auto& v:voices)if(v.strike)++n;return n;
     }
     std::uint64_t residentBytes() const noexcept{return bytes-reclaimedBytes.load(std::memory_order_relaxed);}
+    int diskSchedulingResult() const noexcept{return diskPriorityResult.load(std::memory_order_acquire);}
+#if defined(LB_VISUAL_AUDIT)
+    std::uint64_t diskServicePeak() const noexcept{return diskServicePeakNs.load(std::memory_order_relaxed);}
+    std::uint64_t diskScanPeak() const noexcept{return diskScanPeakNs.load(std::memory_order_relaxed);}
+#endif
     std::uint64_t underruns() const noexcept{return misses;}
     std::uint64_t droppedVoices() const noexcept{return dropped;}
     std::uint64_t rejectedPageRequests() const noexcept{return requestRejects;}
