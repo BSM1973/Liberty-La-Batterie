@@ -3860,7 +3860,13 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             double wall=0.;
             int schedulingResult=-1;
             bool timerOK=true;
+            std::atomic<bool> auditFinished{false};
+            bool metricsOK=true;
+            std::uint64_t metricsSamples=0;
             std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
+            struct UnderrunEvent {std::uint64_t block=0,delta=0;double wakeUs=0.,callbackUs=0.;};
+            std::array<UnderrunEvent,16> underrunEvents{};
+            std::size_t underrunEventCount=0;
             double sum=0.,peak=0.,wakePeak=0.;
             std::size_t peakVoices=0;
             std::array<float,512> l{},r{};
@@ -3911,9 +3917,13 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                     ok=engine.trigger(static_cast<std::size_t>(local/block*16+v),rate,127)&&ok;
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
+                const auto previousMisses=engine.underruns();
                 const auto t0=std::chrono::steady_clock::now();
                 ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
                 const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                const auto newMisses=engine.underruns()-previousMisses;
+                if(newMisses&&underrunEventCount<underrunEvents.size())
+                    underrunEvents[underrunEventCount++]={callbacks,newMisses,wake,us};
                 sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
                 // Sample one deterministic frame each block. Full PCM equivalence
                 // remains covered by the short native reference matrix.
@@ -3922,19 +3932,31 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 if(std::abs(l[block/2]-el)>1.e-6f||std::abs(r[block/2]-er)>1.e-6f)++mismatches;
                 if(local==cycle-block){
                     ok=ok&&engine.active()==0&&engine.errors()==0&&engine.residentBytes()==memory;
-                    const auto m=lbAuditProcessMetrics();ok=ok&&m.ok&&m.rssBytes>0;
-                    minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
+                    // OS process metrics are sampled on the monitoring thread.
+                    // Keep the per-cycle engine accounting check here.
                 }
             }
                 wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
 #if JUCE_WINDOWS
                 if(timer)CloseHandle(timer);
 #endif
+                auditFinished.store(true,std::memory_order_release);
             });
+            // Sample OS resources independently of the timed audio owner.
+            // No access to audio-owned engine or counters before join.
+            do{
+                const auto m=lbAuditProcessMetrics();
+                metricsOK=metricsOK&&m.ok&&m.rssBytes>0;
+                if(m.ok&&m.rssBytes>0){
+                    ++metricsSamples;
+                    minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }while(!auditFinished.load(std::memory_order_acquire));
             audio.join();
             const auto after=lbAuditProcessMetrics();
             ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
-                engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&maxRss>=minRss;
+                engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&metricsOK&&metricsSamples>0&&maxRss>=minRss;
             const bool certified=ok&&timerOK&&schedulingResult==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
@@ -3957,9 +3979,17 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                 " pcm_bytes="+juce::String(static_cast<juce::int64>(memory))+
                 " rss_min="+juce::String(static_cast<juce::int64>(minRss))+" rss_max="+juce::String(static_cast<juce::int64>(maxRss))+
                 " process_cpu_one_core_pct="+juce::String(wall>0.?100.*(after.cpuSeconds-before.cpuSeconds)/wall:0.,3)+
+                " rss_samples="+juce::String(static_cast<juce::int64>(metricsSamples))+
                 " timer_ok="+juce::String(timerOK?1:0)+
                 " scheduling_result="+juce::String(schedulingResult)+
                 " timing_gate="+juce::String(certified?"PASS":"OPEN")+"\n";
+            for(std::size_t n=0;n<underrunEventCount;++n){
+                const auto& e=underrunEvents[n];
+                report+="MULTIMIC UNDERRUN TRACE block="+juce::String(static_cast<juce::int64>(e.block))+
+                    " frames="+juce::String(static_cast<juce::int64>(e.delta))+
+                    " wake_us="+juce::String(e.wakeUs,3)+
+                    " callback_us="+juce::String(e.callbackUs,3)+"\n";
+            }
             engine.stop();
         }
     }
