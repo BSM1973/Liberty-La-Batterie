@@ -104,7 +104,7 @@ struct Fixture {
     }
 };
 bool renderReference(juce::AudioPluginInstance& p,bool muted){
-    juce::AudioBuffer<float> audio(2,blockSize);audio.clear();
+    juce::AudioBuffer<float> audio(p.getTotalNumOutputChannels(),blockSize);audio.clear();
     juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),onset);
     p.processBlock(audio,midi);
     for(int i=0;i<blockSize;++i){
@@ -118,6 +118,7 @@ bool renderReference(juce::AudioPluginInstance& p,bool muted){
             return false;
         }
     }
+    for(int ch=2;ch<audio.getNumChannels();++ch)if(audio.getMagnitude(ch,0,blockSize)>1e-5f)return false;
     return true;
 }
 // Compare hosted PCM through the wrapper; no internal processor/test hooks.
@@ -138,7 +139,7 @@ bool compareLong(const juce::AudioBuffer<float>& audio,int blockStart,int noteOn
 bool awaitImportedBank(juce::AudioPluginInstance& p){
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(10);
     p.setNonRealtime(false);p.prepareToPlay(sampleRate,longBlock);
-    juce::AudioBuffer<float> audio(2,longBlock);juce::MidiBuffer midi;
+    juce::AudioBuffer<float> audio(p.getTotalNumOutputChannels(),longBlock);juce::MidiBuffer midi;
     for(;;){
         audio.clear();midi.clear();
         midi.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),7);
@@ -235,7 +236,7 @@ bool runPacedControlOnAudioThread(juce::AudioPluginInstance& p,int durationSecon
     using Clock=std::chrono::steady_clock;
     const auto period=std::chrono::duration<double>(double(longBlock)/sampleRate);
     const double budgetNs=1.e9*longBlock/sampleRate;
-    juce::AudioBuffer<float> audio(2,longBlock);juce::MidiBuffer midi;midi.ensureSize(256);
+    juce::AudioBuffer<float> audio(p.getTotalNumOutputChannels(),longBlock);juce::MidiBuffer midi;midi.ensureSize(256);
     int completed=0,misses=0,lateWakes=0,peakVoices=0;
     double peakNs=0.,peakWakeNs=0.,maxError=0.,peakEndToEndNs=0.;
     int lastHostMissBlock=-1;double lastHostMissNs=0.;
@@ -371,7 +372,19 @@ int main(int argc,char** argv){
     if(!instance){std::cerr<<"Instantiation failed: "<<error<<std::endl;return 1;}
     bool ok=true;
     auto check=[&](bool result,const char* message){std::cout<<(result?"PASS ":"FAIL ")<<message<<std::endl;ok=ok&&result;};
-    check(descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->getTotalNumOutputChannels()==2&&instance->acceptsMidi(),"real hosted instrument topology and MIDI input");
+    // AU and VST3 hosts may select an initial layout different from the processor defaults.
+    // Log the observed topology before negotiating a stereo-only baseline.
+    std::cout<<"HOST INITIAL TOPOLOGY format="<<label<<" instrument="<<descriptions[0]->isInstrument
+             <<" midi="<<instance->acceptsMidi()<<" inputs="<<instance->getTotalNumInputChannels()
+             <<" outputs="<<instance->getTotalNumOutputChannels()<<" output_buses="<<instance->getBusCount(false)<<std::endl;
+    for(int i=0;i<instance->getBusCount(false);++i)
+        std::cout<<"HOST OUTPUT BUS index="<<i<<" enabled="<<instance->getBus(false,i)->isEnabled()
+                 <<" channels="<<instance->getChannelCountOfBus(false,i)<<std::endl;
+    const auto initial=instance->getBusesLayout();
+    bool topology=initial.outputBuses.size()==17&&initial.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();
+    for(int i=1;i<initial.outputBuses.size();++i)topology=topology&&(initial.outputBuses[i].isDisabled()||initial.outputBuses[i]==juce::AudioChannelSet::stereo());
+    topology=topology&&(au?instance->getTotalNumOutputChannels()==34:instance->getTotalNumOutputChannels()==2);
+    check(topology&&descriptions[0]->isInstrument&&instance->getTotalNumInputChannels()==0&&instance->acceptsMidi(),"real hosted instrument format-specific initial topology and MIDI input");
     if(!ok)return 1;
     instance->setNonRealtime(true);
     instance->prepareToPlay(sampleRate,blockSize);
@@ -399,6 +412,47 @@ int main(int argc,char** argv){
     }
     instance->releaseResources();
     instance.reset();
+    // Exercise the compiled AU/VST3 wrapper, not the internal Processor.
+    {
+        auto routed=manager.createPluginInstance(*descriptions[0],sampleRate,blockSize,error);
+        bool busOK=routed!=nullptr;
+        if(routed){
+            juce::AudioProcessorParameter* output=nullptr;
+            for(auto* param:routed->getParameters())if(param->getName(128)=="Grosse caisse Output"){output=param;break;}
+            busOK=output!=nullptr&&routed->getBusCount(false)==17;
+            if(busOK){
+                auto layout=routed->getBusesLayout();
+                layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+                busOK=au?(routed->getTotalNumOutputChannels()==34&&routed->getBus(false,1)->isEnabled()):(routed->setBusesLayout(layout)&&routed->getTotalNumOutputChannels()==4);
+                if(busOK){
+                    routed->setNonRealtime(true);routed->prepareToPlay(sampleRate,blockSize);
+                    output->setValueNotifyingHost(1.f/16.f);
+                    juce::AudioBuffer<float> audio(routed->getTotalNumOutputChannels(),blockSize);audio.clear();
+                    juce::MidiBuffer note;note.addEvent(juce::MidiMessage::noteOn(1,36,(juce::uint8)127),onset);
+                    routed->processBlock(audio,note);
+                    for(int i=0;i<blockSize;++i){
+                        const int age=i-onset;const bool active=age>=0&&age<sampleFrames;
+                        const float l=active?(8192.f+128.f*age)/65536.f:0.f;
+                        const float r=active?-(4096.f+64.f*age)/65536.f:0.f;
+                        busOK=busOK&&std::abs(audio.getSample(0,i))<1e-5f&&std::abs(audio.getSample(1,i))<1e-5f&&
+                            std::abs(audio.getSample(2,i)-l)<1e-5f&&std::abs(audio.getSample(3,i)-r)<1e-5f;
+                        for(int ch=4;ch<audio.getNumChannels();++ch)busOK=busOK&&std::abs(audio.getSample(ch,i))<1e-5f;
+                    }
+                    routed->releaseResources();
+                    if(au){
+                        // AU exposes all buses: explicitly route to master, not a fictional disabled bus.
+                        output->setValueNotifyingHost(0.f);
+                        routed->prepareToPlay(sampleRate,blockSize);busOK=busOK&&renderReference(*routed,false);routed->releaseResources();
+                    }else{
+                        layout.outputBuses.set(1,juce::AudioChannelSet::disabled());
+                        busOK=busOK&&routed->setBusesLayout(layout)&&routed->getTotalNumOutputChannels()==2;
+                        if(routed->getTotalNumOutputChannels()==2){routed->prepareToPlay(sampleRate,blockSize);busOK=busOK&&renderReference(*routed,false);routed->releaseResources();}
+                    }
+                }
+            }
+        }
+        check(busOK,au?"AU full topology, auxiliary PCM isolation and explicit master routing":"VST3 optional output PCM isolation and disabled destination fallback");
+    }
     // Two actual plugin instances load the long bank through the production startup
     // path. The original short RAM fixture remains a distinct fallback.
     const bool streamingFixture=fixture.enableStreaming();
@@ -418,7 +472,7 @@ int main(int argc,char** argv){
                     constexpr int onsetA=7,onsetB=29,velocityA=127,velocityB=63;
                     constexpr int muteBegin=140*longBlock,muteEnd=150*longBlock;
                     constexpr int end=onsetB+longFrames+longBlock;
-                    juce::AudioBuffer<float> a(2,longBlock),b(2,longBlock);
+                    juce::AudioBuffer<float> a(first->getTotalNumOutputChannels(),longBlock),b(second->getTotalNumOutputChannels(),longBlock);
                     juce::MidiBuffer ma,mb;ma.ensureSize(256);mb.ensureSize(256);
                     std::uint64_t frames=0;double maxErrorA=0.,maxErrorB=0.;bool matched=true;
                     for(int pos=0;pos<end;pos+=longBlock){
