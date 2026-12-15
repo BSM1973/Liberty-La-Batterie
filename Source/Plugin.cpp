@@ -1222,10 +1222,32 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();
 
 #ifdef LB_VISUAL_AUDIT
 #include "AuditProcessMetrics.h"
+#include "MultimicAuditChecks.h"
 static bool auditAudio(const juce::File& out,bool isolated=false){
     out.createDirectory();
     juce::String report;bool ok=true;
     auto check=[&](bool good,const juce::String& name){report+=(good?"PASS ":"FAIL ")+name+"\n";ok=ok&&good;};
+    {
+        lb::audit::BlockTiming timing{1000.};
+        timing.record(200.,750.,1000.);
+        check(timing.passed(),"multimic completion at the exact deadline");
+        timing.record(200.,750.,1001.);
+        check(!timing.passed()&&timing.combinedOnly==1&&timing.completionMisses==1&&
+              !timing.wakeMisses&&!timing.renderMisses,"multimic cumulative deadline regression");
+        timing.record(1100.,1010.,2130.);
+        check(timing.wakeMisses==1&&timing.renderMisses==1&&timing.completionMisses==2&&
+              timing.combinedOnly==1,"multimic coincident misses count one completion");
+        lb::audit::StereoCheck pcm;
+        std::array<std::array<float,2>,4> reference{};
+        float l[4]{},r[4]{};
+        pcm.compare(l,r,reference.data(),4);
+        check(pcm.passed(4)&&!pcm.passed(8),"multimic complete frame coverage required");
+        l[0]=2.e-6f;r[2]=std::numeric_limits<float>::quiet_NaN();
+        l[3]=r[3]=std::numeric_limits<float>::infinity();
+        pcm.compare(l,r,reference.data(),4);
+        check(!pcm.passed(8)&&pcm.mismatches==3&&pcm.nonfinite==2&&pcm.midpointMismatches==1,
+              "multimic catches off-centre PCM errors and non-finite frames");
+    }
     {
         using namespace lb::multimic;
         Take take{};take.note=38;take.velocity=80;take.roundRobin=2;take.count=3;
@@ -3845,25 +3867,23 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             const int cycle=((duration+3*block+block-1)/block)*block;
             const std::uint64_t repeats=(static_cast<std::uint64_t>(seconds*rate)+cycle-1)/cycle;
             const std::uint64_t total=repeats*static_cast<std::uint64_t>(cycle);
-            // The test fixture repeats exactly once per cycle. Compute the
-            // identical scalar oracle before the timed audio thread starts.
-            std::vector<std::array<float,2>> oracle(static_cast<std::size_t>(cycle/block));
-            for(int local=0;local<cycle;local+=block){
-            float el=0.f,er=0.f;
-            const int i=local+block/2;
-            for(int v=0;v<64;++v){
-                const double position=(i-(v/16)*block)*step;
-                if(position<0.||position>=length)continue;
-                const int a=static_cast<int>(position),z=std::min(a+1,length-1);
-                const float fraction=static_cast<float>(position-a);
-                for(int mic=0;mic<7;++mic){
-                    const float x=static_cast<float>(((a+v*3+mic*5)%17)-8)/32768.f;
-                    const float y=static_cast<float>(((z+v*3+mic*5)%17)-8)/32768.f;
-                    const float value=x+(y-x)*fraction;
-                    if(mic%2==0)el+=value;else er+=value;
+            // Precompute one complete scalar reference cycle before pacing.
+            std::vector<std::array<float,2>> oracle(static_cast<std::size_t>(cycle));
+            for(int i=0;i<cycle;++i){
+                float el=0.f,er=0.f;
+                for(int v=0;v<voiceTotal;++v){
+                    const double position=(i-(v/16)*block)*step;
+                    if(position<0.||position>=length)continue;
+                    const int a=static_cast<int>(position),z=std::min(a+1,length-1);
+                    const float fraction=static_cast<float>(position-a);
+                    for(int mic=0;mic<7;++mic){
+                        const float x=static_cast<float>(((a+v*3+mic*5)%17)-8)/32768.f;
+                        const float y=static_cast<float>(((z+v*3+mic*5)%17)-8)/32768.f;
+                        const float value=x+(y-x)*fraction;
+                        if(mic%2==0)el+=value;else er+=value;
+                    }
                 }
-            }
-                oracle[static_cast<std::size_t>(local/block)]={el,er};
+                oracle[static_cast<std::size_t>(i)]={el,er};
             }
             const auto before=lbAuditProcessMetrics();
             double wall=0.;
@@ -3872,33 +3892,62 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             std::atomic<bool> auditFinished{false};
             bool metricsOK=true;
             std::uint64_t metricsSamples=0;
-            std::uint64_t callbacks=0,late=0,wakeLate=0,mismatches=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
+            std::uint64_t callbacks=0,minRss=std::numeric_limits<std::uint64_t>::max(),maxRss=0;
+            lb::audit::BlockTiming timing{block/rate*1.e6};
+            lb::audit::StereoCheck pcm;
+            std::atomic<std::uint64_t> publishedBlocks{0};
             struct UnderrunEvent {std::uint64_t block=0,delta=0;double wakeUs=0.,callbackUs=0.;};
             std::array<UnderrunEvent,16> underrunEvents{};
             std::size_t underrunEventCount=0;
-            double sum=0.,peak=0.,wakePeak=0.;
+            double sum=0.;
             std::size_t peakVoices=0;
             std::array<float,512> l{},r{};
             // Dedicated audit-only owner, no production priority change.
-            // Keep the original absolute steady-clock pacing for comparison.
+            // Use one clock for absolute scheduling and all three intervals.
             std::thread audio([&]{
 #if JUCE_MAC
+                mach_timebase_info_data_t tb{};
+                if(mach_timebase_info(&tb)!=KERN_SUCCESS||!tb.numer||!tb.denom){
+                    timerOK=false;
+                    auditFinished.store(true,std::memory_order_release);
+                    return;
+                }
+                const double ticksPerSecond=1.e9*tb.denom/tb.numer;
+                const auto now=[](){return mach_absolute_time();};
+                const auto elapsedUs=[&](std::uint64_t to,std::uint64_t from){
+                    return static_cast<double>(to-from)*1.e6/ticksPerSecond;
+                };
                 thread_time_constraint_policy_data_t policy{};
-                const double period=static_cast<double>(block)/rate;
-                policy.period=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period));
-                policy.computation=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period*.25));
-                policy.constraint=static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(period*.8));
+                const double periodTicks=block/rate*ticksPerSecond;
+                policy.period=static_cast<uint32_t>(periodTicks);
+                policy.computation=static_cast<uint32_t>(periodTicks*.25);
+                policy.constraint=static_cast<uint32_t>(periodTicks*.8);
                 policy.preemptible=true;
                 schedulingResult=static_cast<int>(thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,reinterpret_cast<thread_policy_t>(&policy),THREAD_TIME_CONSTRAINT_POLICY_COUNT));
-#elif JUCE_WINDOWS
+#else
+                const auto now=[](){return std::chrono::steady_clock::now();};
+                const auto elapsedUs=[](auto to,auto from){
+                    return std::chrono::duration<double,std::micro>(to-from).count();
+                };
+#endif
+#if JUCE_WINDOWS
                 schedulingResult=SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST)!=0?0:1;
                 // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+).
                 // Explicit failure remains a failed certification, never a waiver.
                 HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_MODIFY_STATE|SYNCHRONIZE);
                 timerOK=timer!=nullptr;
 #endif
-                const auto began=std::chrono::steady_clock::now();
+                const auto began=now();
             for(std::uint64_t pos=0;pos<total&&ok;pos+=block){
+#if JUCE_MAC
+                // Derive every target from frame zero, including after a missed period.
+                const auto due=began+static_cast<std::uint64_t>(std::ceil(pos/rate*ticksPerSecond));
+                while(now()<due){
+                    const auto rc=mach_wait_until(due);
+                    if(rc!=KERN_SUCCESS&&rc!=KERN_ABORTED){timerOK=false;break;}
+                }
+                if(!timerOK)break;
+#else
                 const auto due=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pos/rate));
 #if JUCE_WINDOWS
                 // Recompute relative wait from unchanged absolute deadline.
@@ -3919,33 +3968,33 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
 #else
                 std::this_thread::sleep_until(due);
 #endif
-                const double wake=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-due).count();
-                wakePeak=std::max(wakePeak,wake);if(wake>block/rate*1.e6)++wakeLate;
+#endif
+                const double wake=elapsedUs(now(),due);
                 const int local=static_cast<int>(pos%cycle);
                 if(local<4*block)for(int v=0;v<16;++v)
                     ok=engine.trigger(static_cast<std::size_t>(local/block*16+v),rate,127)&&ok;
                 peakVoices=std::max(peakVoices,engine.active());
                 l.fill(0.f);r.fill(0.f);
                 const auto previousMisses=engine.underruns();
-                const auto t0=std::chrono::steady_clock::now();
+                const auto t0=now();
                 ok=engine.process(l.data(),r.data(),block,lookahead)==block&&ok;
-                const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                const auto finished=now();
+                const double us=elapsedUs(finished,t0);
+                timing.record(wake,us,elapsedUs(finished,due));
                 const auto newMisses=engine.underruns()-previousMisses;
                 if(newMisses&&underrunEventCount<underrunEvents.size())
                     underrunEvents[underrunEventCount++]={callbacks,newMisses,wake,us};
-                sum+=us;peak=std::max(peak,us);++callbacks;if(us>block/rate*1.e6)++late;
-                // Sample one deterministic frame each block. Full PCM equivalence
-                // remains covered by the short native reference matrix.
-                const auto& expected=oracle[static_cast<std::size_t>(local/block)];
-                const float el=expected[0],er=expected[1];
-                if(std::abs(l[block/2]-el)>1.e-6f||std::abs(r[block/2]-er)>1.e-6f)++mismatches;
+                sum+=us;
+                ++callbacks;
+                pcm.compare(l.data(),r.data(),oracle.data()+local,block);
+                if((callbacks&255u)==0)publishedBlocks.store(callbacks,std::memory_order_relaxed);
                 if(local==cycle-block){
                     ok=ok&&engine.active()==0&&engine.errors()==0&&engine.residentBytes()==memory;
                     // OS process metrics are sampled on the monitoring thread.
                     // Keep the per-cycle engine accounting check here.
                 }
             }
-                wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+                wall=elapsedUs(now(),began)/1.e6;
 #if JUCE_WINDOWS
                 if(timer)CloseHandle(timer);
 #endif
@@ -3953,6 +4002,7 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
             });
             // Sample OS resources independently of the timed audio owner.
             // No access to audio-owned engine or counters before join.
+            auto nextProgress=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             do{
                 const auto m=lbAuditProcessMetrics();
                 metricsOK=metricsOK&&m.ok&&m.rssBytes>0;
@@ -3960,23 +4010,39 @@ static bool auditMultimicEndurance(const juce::File& out,int seconds,int block,d
                     ++metricsSamples;
                     minRss=std::min(minRss,m.rssBytes);maxRss=std::max(maxRss,m.rssBytes);
                 }
+                if(std::chrono::steady_clock::now()>=nextProgress){
+                    const auto count=publishedBlocks.load(std::memory_order_relaxed);
+                    out.getChildFile("multimic-progress.txt").replaceWithText(
+                        "MULTIMIC progress blocks="+juce::String(static_cast<juce::int64>(count))+
+                        " total="+juce::String(static_cast<juce::int64>(total/block))+"\n");
+                    nextProgress=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }while(!auditFinished.load(std::memory_order_acquire));
             audio.join();
             const auto after=lbAuditProcessMetrics();
             ok=ok&&callbacks==total/static_cast<std::uint64_t>(block)&&peakVoices==64&&
                 engine.pageReads()>warmReads&&engine.errors()==0&&before.ok&&after.ok&&metricsOK&&metricsSamples>0&&maxRss>=minRss;
-            const bool certified=ok&&timerOK&&schedulingResult==0&&engine.diskSchedulingResult()==0&&engine.underruns()==0&&late==0&&wakeLate==0&&mismatches==0&&engine.rejectedPageRequests()==0;
+            ok=ok&&engine.underruns()==0&&pcm.passed(total)&&engine.rejectedPageRequests()==0;
+            const bool certified=ok&&timerOK&&schedulingResult==0&&engine.diskSchedulingResult()==0&&timing.passed();
             report+="MULTIMIC LONG seconds="+juce::String(seconds)+" buffer="+juce::String(block)+
                 " host_rate="+juce::String(rate,0)+" cache_slots="+juce::String(slots)+
                 " lookahead="+juce::String(lookahead)+" warm_pages="+juce::String(warmPages)+" sources=448 repeats="+juce::String(static_cast<juce::int64>(repeats))+
                 " audio_seconds="+juce::String(total/rate,3)+" wall_seconds="+juce::String(wall,3)+
                 " callbacks="+juce::String(static_cast<juce::int64>(callbacks))+
-                " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(peak,3)+
-                " deadline_misses="+juce::String(static_cast<juce::int64>(late))+
-                " wake_late_blocks="+juce::String(static_cast<juce::int64>(wakeLate))+" wake_peak_us="+juce::String(wakePeak,3)+
+                " mean_callback_us="+juce::String(callbacks?sum/callbacks:0.,3)+" peak_callback_us="+juce::String(timing.peakRender,3)+
+                " deadline_misses="+juce::String(static_cast<juce::int64>(timing.renderMisses))+
+                " wake_late_blocks="+juce::String(static_cast<juce::int64>(timing.wakeMisses))+" wake_peak_us="+juce::String(timing.peakWake,3)+
+                " completion_misses="+juce::String(static_cast<juce::int64>(timing.completionMisses))+
+                " combined_only_misses="+juce::String(static_cast<juce::int64>(timing.combinedOnly))+
+                " completion_peak_us="+juce::String(timing.peakCompletion,3)+
+                " worst_completion_wake_us="+juce::String(timing.worstWake,3)+
+                " worst_completion_render_us="+juce::String(timing.worstRender,3)+
                 " underrun_voice_frames="+juce::String(static_cast<juce::int64>(engine.underruns()))+
-                " sampled_pcm_mismatches="+juce::String(static_cast<juce::int64>(mismatches))+
+                " sampled_pcm_mismatches="+juce::String(static_cast<juce::int64>(pcm.midpointMismatches))+
+                " pcm_frames_checked="+juce::String(static_cast<juce::int64>(pcm.checked))+
+                " pcm_mismatch_frames="+juce::String(static_cast<juce::int64>(pcm.mismatches))+
+                " nonfinite_frames="+juce::String(static_cast<juce::int64>(pcm.nonfinite))+
                 " stem_reads="+juce::String(static_cast<juce::int64>(engine.pageReads()))+
                 " read_errors="+juce::String(static_cast<juce::int64>(engine.errors()))+
                 " rejected_page_requests="+juce::String(static_cast<juce::int64>(engine.rejectedPageRequests()))+
